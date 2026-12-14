@@ -41,9 +41,27 @@ flowchart TB
 
 图中 OIS 负责授权和转发。管理器通过 OIS 调用目标的 OIC 或 Sandbox 成员，禁止将自己的发布动作递归当作下游执行接口。受管沙盒只使用已核准的主机操作。部署 OIS 自身所需的恢复信息在切换之前交付本机执行器。
 
+<a id="services"></a>
+
+## OI 如何发布和授权
+
+单个 `loom-devops` 实例通过 OIC 登记 [20 个 Action](../reference/actions.md)。普通 OIApp 清单根部只支持申请一份 Service，目标包省略该静态申请。获准的部署方通过 [OIS 普通 Service 管理接口](https://github.com/wyw-ai/loom-oi/blob/main/docs/spec/reference/service.md#service-declaration)按下表和 Action 白名单发布同一实例的五组成员。单机 CLI 和 Web 共用管理器的校验与操作记录，不要求所有站点安装 OIS。
+
+| Service | 默认用途 | 授权例子 |
+| --- | --- | --- |
+| `devops-observe` | 发现、观测、追溯与预检 | 开发者可预览本人项目。受限日志另核准 |
+| `devops-release` | 构建、发布、应用制品与程序回退 | 发布 Agent 可只获得测试环境的 `deploy` |
+| `devops-runtime` | 运行状态、副本与下线 | 允许重启的值班人员未必能停止、扩容或下线 |
+| `devops-maintenance` | 上游检查、探针、备份、制品清理 | 维护 Agent 可只查版本与健康情况 |
+| `devops-admin` | 项目登记、维护策略与数据恢复 | 项目作者可以登记源码，覆盖业务数据单独批准 |
+
+Service 名是建议发布名。OIS 按实际 Service ID、实例、成员和修订核验来源及调用身份。管理器再按项目、环境、部署、组件、操作意图及数据范围核权，执行者在变更前复核。首次部署只允许在已授权的项目和目标环境内创建。未知来源、资源或意图一律拒绝。发布应用、调用应用、读取事件和管理部署分别授予。
+
+给执行者配齐所需的 `preflight` 和 `get_operation` 权限，缺少时在计划前提示，不自动扩大授权。RA 可按需发现工具。直调与 Code Mode 复用同一检查链，不能把身份、会话别名、一次性批准或永久确认写进脚本。普通游戏 Agent 只需游戏和桌面 Service。
+
 ## 从现有发布器迁入
 
-现有 `loom-devops` 通过专用低权限 OIC 调用宿主管理器。迁入时沿用六项动作的分工。查当前和历史分别用 `status`、`history`，只读检查用 `preflight`，从固定提交构建发布用 `publish`，应用已批准制品用 `deploy`，恢复曾经成功的版本用 `rollback`。多项目下的具体请求格式仍需实现。入口必须明确绑定项目、部署和修订，不能凭显示名称猜测目标。
+现有 `loom-devops` 通过专用低权限 OIC 调用宿主管理器。六项职责沿用 `status`、`history`、`preflight`、`publish`、`deploy`、`rollback`，多项目请求统一按[目标契约](../reference/actions.md#plan)实现。切换前停旧写入口，核对在途操作、发布历史和实际运行版本。按新范围明确授权后撤下原聚合入口，不保留旧参数和第二套变更路径。
 
 远程变更保留 `confirm: true` 的明确确认及身份检查，不能把确认包装成无条件调用。自动维护依据环境所有者事先批准的范围执行，记录授权主体、目标与条件，超出范围则暂停。OIApp 本身不持有通用 Shell、Docker 套接字或生产工作区写权限。
 

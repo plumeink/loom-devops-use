@@ -1,0 +1,130 @@
+# Agent 如何管理部署
+
+**目标契约，待实现。** 一个 `loom-devops` OIApp 注册 20 个 Action。项目接入后，Agent 使用同一套调用管理服务、应用与环境依赖。本文固定名称、输入语义、授权边界和返回约定。现有专用发布器的六个同名动作仍使用其现行参数。
+
+## 先决定需要哪种操作
+
+| Agent 的问题 | 最短路径 |
+| --- | --- |
+| 我可以把这个应用装在哪台电脑上 | 用 `discover` 找候选。已有目标和版本时直接 `preflight`，查看缺口和影响 |
+| 现在跑的是什么，出错了吗 | 已知目标直接 `status`。异常时 `diagnose`，需要新证据再 `healthcheck` |
+| 开发完了，帮我上线 | 预检 `publish` 后按批准范围执行。手里已有发布版本则选 `deploy` |
+| 刚才断线了，发成功没有 | 用操作号或原计划查 `get_operation`。丢失两者时从 `history` 找回 |
+| 升级后游戏打不开了 | 查故障和上次健康版本。分别评估程序回滚和存档恢复的影响 |
+
+Agent 默认只看有权使用的目标、动作和简短摘要。工具说明给出一条适用场景、必填参数、副作用和一例，按需展开。目标名有歧义时返回获准候选，不能选列表第一项。模型不填主机路径、网络凭据、执行者身份、容器 ID 或底层锁。
+
+搜索“安装已有版本”时，`deploy` 的说明要同时展示它的预检参数和确认方式。宿主只展开当前动作对应的 `input` 结构，不要求模型先阅读其他 11 种变更。缺参时一次列全缺项，并给出获准的查询入口。已经拿到引用时可跳过发现步骤。
+
+## 五个 Service
+
+以下各表是成员白名单。按[发布与授权边界](../architecture/deployment.md#services)从同一实例发布。动作名在五组中唯一。读权限也按项目、环境、部署及数据类别限制。
+
+参数表中 `?` 表示可省略。`target` 取 `{project}`、`{environment}` 或 `{deployment}` 之一，值使用发现结果中的稳定引用。下文直接出现的同名参数也使用这种引用。`deployment` 详情自带项目与环境，无需模型重复填写。列表可附 `limit` 和 `cursor`，默认 10 项，最多 50 项。游标绑定身份、查询与范围，翻页重新核权。
+
+### devops-observe · 发现、查询和预检
+
+| Action | 输入 | 返回与约束 |
+| --- | --- | --- |
+| `discover` | `kind?, query?, project?, environment?` | 列出获准的 `project / environment / deployment`，默认跨三类搜索。每项给引用、用途、状态和可用下一步。环境摘要包含能力和剩余资源的观测时间 |
+| `status` | `target` | 查看项目来源与修订、环境供给或部署的期望与实际版本、健康、副本、依赖、使用方、维护策略及其修订和进行中的操作。报告离线、过期和最近观测时间 |
+| `history` | `target, kind?, ref?` | 查询 `release / operation / backup / incident`，默认最近操作。带 `kind` 和该类 `ref` 时返回单项详情。发行记录含未部署候选、制品摘要、验收与恢复资格，故障记录关联后续处置 |
+| `get_operation` | `operation_id` 或 `plan_ref` | 取回原操作的步骤、已变更对象、检查点、实际结果与下一步。未受理、仍在核对和已完成须可区分 |
+| `diagnose` | `deployment?, operation_id?, view?, since?, cursor?` | 至少给出部署或操作之一。可单查构建日志，同时提供两者时校验归属。默认 `summary` 汇总异常和近期变化。`logs / metrics` 按需分页，单页最多 100 行或 16 KiB，先脱敏再截断。不触发探针或修复 |
+| `preflight` | `action, input` | 仅预览下表中 12 个变更动作。按动作校验对应结构，返回影响、阻塞项、审批要求和可执行时的 `plan_ref`。不构建、不申请资源、不改目标 |
+
+### devops-release · 构建与发布
+
+以下变更表的第二列用于 `preflight.input`。执行时统一使用[已核准的计划](#plan)。
+
+| Action | 预检输入 | 一次操作的范围 |
+| --- | --- | --- |
+| `build` | `project, revision` | 对固定提交或不可变工作区快照构建和验证，给出候选 `release_id` 与摘要。构建失败不部署 |
+| `publish` | 部署目标、`revision` | 固定源码，构建、验证、应用并验收。构建权限和上线权限分别检查 |
+| `deploy` | 部署目标、`release_id` | 应用符合项目、平台和来源要求的既有制品。首次安装与升级走同一路径 |
+| `rollback` | `deployment, release_id` | 选择本部署曾成功且仍可恢复的版本及配置，重新核对依赖和数据兼容性。禁止隐式覆盖数据 |
+
+“部署目标”只能选一种。已有部署传 `deployment`。首次创建传 `project, environment, name`，其中 `name` 是环境内的新部署名。两种均可附获准的 `bindings`，取值规则见[依赖绑定](runtime.md#bindings)。同名已有部署返回冲突，不因名称相同接管。首建前按环境和新名称防重，成功受理后返回稳定部署引用。`release_id` 指向不可变候选，实际绑定与验收结果逐次追加，不能把其他环境的授权一同复制。
+
+### devops-runtime · 运行与下线
+
+| Action | 预检输入 | 一次操作的范围 |
+| --- | --- | --- |
+| `change_runtime` | `deployment, intent, replicas?` | `start / stop / restart / scale` 四选一，按意图分别授权。仅 `scale` 要求正整数副本数。目标不支持扩容时说明原因。已达到的启停状态返回无需变更 |
+| `undeploy` | `deployment` | 撤下本部署、释放获准的独占运行资源、解除共享及外部绑定。预览须列出保留的数据。保留项目定义、存档、备份和审计记录 |
+
+### devops-maintenance · 更新检查与维护
+
+| Action | 输入方式 | 一次操作的范围 |
+| --- | --- | --- |
+| `check_updates` | 直接调用 `deployment, component?` | 只查候选、来源、版本差异、稳定期与不满足的条件。按组件独立报告，不安装 |
+| `healthcheck` | 直接调用 `deployment, incident?` | 运行已登记、限时、无业务写入的探针，返回操作号和证据。只在关联故障的恢复条件得到验证后记录解决，不能手工把失败标成成功 |
+| `backup` | 预检 `deployment, data` | 为声明过的持久数据创建恢复点，返回 `backup_id`、一致性与可恢复性检查结果。未经验证的备份不能作为升级依据 |
+| `prune` | 预检 `deployment` | 列出并只清理计划中的过期未引用制品。保留当前、上一组可恢复版本与所有其他引用。不能触及持久卷、用户文件或备份 |
+
+### devops-admin · 项目、维护策略与数据恢复
+
+| Action | 预检输入 | 一次操作的范围 |
+| --- | --- | --- |
+| `save_project` | `mode, project, source, manifest?, expected_revision?` | `create` 传清单中的新项目键，禁止附原修订，同名拒绝。成功后返回项目引用与修订。`update` 传已登记引用并匹配原修订。`source` 指向已授权仓库或 Workspace 的固定快照。清单默认 `deploy/deployment.yaml`。登记不启动部署 |
+| `remove_project` | `project, expected_revision` | 有部署、在途操作或依赖引用时拒绝。只移除登记，保留源码、历史与恢复依据 |
+| `set_policy` | `deployment, expected_revision, changes` | 修改维护窗口、允许自动更新的组件、检查与回退条件。受所有者批准范围约束，不能借策略扩大权限或给自己授权 |
+| `restore` | `deployment, data, backup_id, destination` | 恢复同一归属下已验证的备份。`new` 恢复到隔离副本，`replace` 须停写、备份现状并单独批准覆盖。核对版本和内容后再开放写入 |
+
+`set_policy.changes` 仅接受 `window`（站点已批准的维护窗口引用）、`auto_update`（允许自动更新的组件键列表）、`checks`（已登记的附加检查）及 `on_failure`（`rollback / pause`）。省略项不变，列表整体替换。首次默认只报告候选。不能跳过应用必需的检查或建立新的信任来源。维护任务也须走相同计划和受理流程，失败的候选暂停自动重试。
+
+<a id="plan"></a>
+
+## 预检和执行
+
+1. **给出业务意图。** `preflight.action` 只允许以上 12 个变更名。`input` 采用对应动作的独立字段集。拒绝未知字段、互斥组合和跨范围引用。只读者可在获准范围看预览，执行权限不足时不给可执行引用。预览可记录计划，不能产生运行环境变更。
+2. **固定计划。** 返回 `ready / blocked / no_change`、目标、影响对象、资源变化、需暂停的操作、数据保留与恢复办法、审批条件、有效期和下一步。只有 `ready` 产生不透明的 `plan_ref`。绑定调用主体、动作、规范化输入、目标及来源修订、依赖、制品、恢复点和预期影响。`ready` 表示技术条件满足，审批状态单列。
+3. **提交一次。** 变更动作只收 `{plan_ref, confirm:true}`。批准可来自有权用户或事先限定的维护策略。执行端核验批准凭据和实时权限，布尔值只表示确认意图。目标、制品、授权或影响发生变化时停止并要求重新预检。不得添加参数临时改投另一台主机。
+4. **处理构建结果。** `build` 和 `publish` 预检时固定源码、构建输入与验证规则。输出摘要产出后写入发布记录。只有事先批准的构建来源、产物校验与部署条件都满足，`publish` 才能继续。需要对实际摘要审批时止于候选，返回 `release_id` 和预检 `deploy` 的提示，明确尚未上线。
+5. **受理和恢复。** 以可信主体、动作和计划标识作为稳定请求键，一份计划最多产生一个操作。返回 `operation_id`。每次先核权并查原受理记录，再判断未受理计划是否过期。已受理的重复提交返回原操作，不能再次重启或新建环境。结果未知时查询原记录和执行者实际状态，不能用新计划绕过未决操作。非变更型探针按可信调用号去重。
+6. **分清进度与结果。** 操作状态为 `queued / running / waiting / unknown / succeeded / failed`。等待登录、接管释放或外部批准时指明负责人，原执行者在条件满足后核对检查点再继续，过期后按恢复计划收尾。失败后单列 `recovery` 和实际版本，成功恢复旧版仍记本次发布失败。发布后再次异常另开关联故障，`history` 可追溯检测、处理和恢复证据。
+
+默认回执包含简短结论、目标、状态和一个调用者能执行的下一步。失败附稳定原因码、已发生的变更和是否可重试。例如 `missing_capability` 指明缺少 GPU，`stale_plan` 提示重新预览，`outcome_unknown` 指向原操作。无权查看的其他使用方仅显示存在共享影响。需要人工批准时指明等待项，禁止建议模型自行提升权限。
+
+## 首次部署示例
+
+假定项目已登记，Agent 已通过 `discover` 和 `history(kind=release)` 取得目标与版本。以下是三次独立调用。第二次使用预检返回且获准的计划，第三次使用受理回执。示例引用不能直接复用。
+
+```json
+[
+  {"action":"preflight","arguments":{"action":"deploy","input":{"project":"minecraft-use","environment":"gpu-lab","name":"one-minecraft","release_id":"rel-mc-12"}}},
+  {"action":"deploy","arguments":{"plan_ref":"plan-42","confirm":true}},
+  {"action":"get_operation","arguments":{"operation_id":"op-42"}}
+]
+```
+
+预检摘要应足以让人判断是否同意。下面的示例仍在等待批准。确认前若有人占用了设备，执行端必须重新核验并停止失效的计划。
+
+```json
+{
+  "state": "ready",
+  "plan_ref": "plan-42",
+  "target": {"project": "minecraft-use", "environment": "gpu-lab", "name": "one-minecraft"},
+  "summary": "申请一台独占桌面和 1 个 GPU，创建一个持久存档卷。下线时保留存档。",
+  "changes": {"create": ["game_pc", "game_data"], "install": ["minecraft-use"], "reuse_package": ["computer-use"]},
+  "recovery": "首次部署失败时释放本次新建的计算资源，保留存档。",
+  "approval": "pending",
+  "expires_in_seconds": 300
+}
+```
+
+受理后宿主按回执建议的间隔查询进度。若缺少 GPU，第一次预检即停止，回执只给出可执行的下一步，不提供确认入口。
+
+```json
+{
+  "state": "blocked",
+  "code": "missing_capability",
+  "summary": "所选主机没有可用 GPU，尚未创建桌面。",
+  "target": {"environment": "cpu-lab"},
+  "effects": [],
+  "retryable": false,
+  "next": {"action": "discover", "arguments": {"kind": "environment", "query": "gpu"}}
+}
+```
+
+`retryable` 表示是否允许原样重试。`next` 只建议有权限的查询或预检，涉及确认时向人说明影响，不能把确认自动填好。见 [Minecraft 验收](../goals/minecraft.md)。

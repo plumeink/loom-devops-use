@@ -2,11 +2,16 @@
 
 Loom DevOps 的目标是让人和 Agent 用同一套发布记录管理普通项目、Loom 服务和应用依赖。给定一个项目和目标环境，应当能解释当前运行的版本、谁可以改变它、下一次发布会影响谁，以及失败时如何恢复。
 
-**当前为目标设计。** 本仓还没有可运行的发行包。已有的 Loom 专用发布器只覆盖 RA 和 OIS 的发布与回退。迁入时沿用 OIApp 与 Service 名 `loom-devops`。通用项目、多主机执行和发布后的持续健康管理需要实现并验收。
+**当前为目标设计。** 本仓还没有可运行的发行包。现有专用发布器只覆盖 RA 和 OIS 的发布与回退。目标沿用 `loom-devops` 应用身份，将 20 个 Action 按职责分为五个可分别授权的 Service。通用项目、多主机执行和持续健康管理仍需实现与联验。
+
+例如“给 One 装好 Minecraft，下次还能接着玩”。应用作者交付包、桌面模板和检查方法。Agent 选定获准环境，预览资源和影响，确认部署后凭操作号跟进。系统准备桌面、安装应用并重新挂载存档。下次换会话无需重装。
 
 ## 从哪里开始
 
 - [规范入口](docs/spec/README.md)汇总目标、架构和验收。
+- [Agent 调用契约](docs/spec/reference/actions.md)列出五个 Service、20 个 Action 与预检、确认、断线查询示例。
+- [运行环境与依赖声明](docs/spec/reference/runtime.md)说明怎样选择宿主、独占沙盒、共享资源和已有设备。
+- [Minecraft 验收](docs/spec/goals/minecraft.md)从第一次分配电脑走到保留存档重建、独立升级与恢复。
 - [部署拓扑与故障处理](docs/spec/architecture/deployment.md)说明管理器、执行器、OIC 和 Sandbox 怎样合作。
 - [项目如何接入](docs/spec/reference/projects.md)说明应用作者、运维者和组合方案作者各自交付什么。
 - [验收场景](docs/spec/goals/acceptance.md)从一台空机开始，覆盖普通网站、双副本服务、主机应用、隔离桌面和共享依赖。
