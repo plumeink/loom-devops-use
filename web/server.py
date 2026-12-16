@@ -9,6 +9,7 @@ from pathlib import Path
 from executor.jobs import drain
 from manager.api import call
 from manager.maintenance import tick
+from manager.supervision import tick as supervise
 from manager.state import Store
 from sdk.contract import Refusal, compact, fields, loads, require
 
@@ -89,6 +90,7 @@ def serve(db, port):
             try:
                 drain(worker)
                 tick(worker)
+                supervise(worker)
             except Refusal as e:
                 if e.code != "executor_busy":
                     raise
@@ -96,5 +98,5 @@ def serve(db, port):
             server.signal.clear()
 
     threading.Thread(target=background, daemon=True).start()
-    print("DevOps listening on 127.0.0.1", port, flush=True)
+    print("DevOps listening on 127.0.0.1", server.server_port, flush=True)
     server.serve_forever()

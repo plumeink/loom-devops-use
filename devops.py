@@ -17,10 +17,21 @@ def main():
     if os.name != "nt":
         os.umask(0o077)
     parser = argparse.ArgumentParser()
-    parser.add_argument("--state", type=Path, default=Path.home() / ".loom-devops")
+    parser.add_argument("--state", type=Path)
     parser.add_argument(
         "command",
-        choices=["init", "pin", "call", "serve", "drain", "recover", "approve"],
+        choices=[
+            "init",
+            "pin",
+            "call",
+            "serve",
+            "drain",
+            "recover",
+            "approve",
+            "iteration",
+            "supervise",
+            "artifacts",
+        ],
     )
     parser.add_argument("args", nargs="*")
     parser.add_argument("--port", type=int, default=8850)
@@ -29,7 +40,30 @@ def main():
     if o.command == "pin":
         print(snapshot(Path(o.args[0]).resolve()))
         return
-    db = Store(o.state)
+    db = Store(o.state if o.state is not None else Path.home() / ".loom-devops")
+    if o.command == "supervise":
+        from manager.supervision import tick
+
+        require(not o.args, "unexpected_arguments")
+        observations = tick(db)
+        print(compact(observations))
+        if any(item["phase"] == "paused" for item in observations):
+            sys.exit(1)
+        return
+    if o.command == "iteration":
+        from manager.iteration import command
+
+        if o.args[:1] == ["record-device"]:
+            require(len(o.args) == 4 and o.args[-1] == "-", "use_measurement_stdin")
+            o.args[-1] = sys.stdin.buffer.read(65537)
+        print(compact(command(db, o.args)))
+        return
+    if o.command == "artifacts":
+        from providers.distribution import artifact_server
+
+        with artifact_server(db.path, o.port) as server:
+            server.serve_forever()
+        return
     if o.command == "init":
         with (db.path / "site.json").open("x", encoding="utf8") as f:
             json.dump(

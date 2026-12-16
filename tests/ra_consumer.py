@@ -4,10 +4,12 @@ Use loom-remote-agent/tests on PYTHONPATH. The only fake endpoint is the
 model. The RA instance never receives the OIC management credential.
 """
 
+import http.client
 import json
 import os
 import secrets
 import shutil
+import socket
 import subprocess
 import threading
 import time
@@ -24,6 +26,21 @@ class Model(BaseHTTPRequestHandler):
 
     def do_POST(self):
         req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if getattr(self.server, "live", False):
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+                sock.settimeout(55)
+                sock.connect("/example/inference.sock")
+                api = http.client.HTTPConnection("localhost")
+                api.sock = sock
+                api.request("POST", "/measure", body=json.dumps(req).encode())
+                response = api.getresponse()
+                raw = response.read()
+                self.send_response(response.status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+            return
         step = len(self.server.prompts)
         content = req["messages"][-1]["content"]
         self.server.prompts.append(content)
@@ -82,10 +99,11 @@ class Consumer:
         )
         server["channels"]["studio"]["delegate_actions"] = ["code-mode.execute"]
         server["services"] = {
+            **server.get("services", {}),
             "code-mode": dict(
                 access=dict(credential_env="USE"),
                 actions=[dict(name="execute", source=self.source)],
-            )
+            ),
         }
 
     def start(self, stack, root, keys, origin, bins):
@@ -98,7 +116,12 @@ class Consumer:
         mode = root / "code-mode"
         mode.mkdir()
         shutil.copyfile(
-            Path("/opt/loom/loom-oi/apps/code-mode/app.yaml"), mode / "app.yaml"
+            Path(
+                os.getenv(
+                    "LOOM_CODE_MODE_APP", "/opt/loom/loom-oi/apps/code-mode/app.yaml"
+                )
+            ),
+            mode / "app.yaml",
         )
         shutil.copy2(bins / "loom-code-mode", mode / "loom-code-mode")
         for args in (
@@ -194,8 +217,13 @@ class Consumer:
 
     def exercise(self, sid):
         self.model.prompts = []
-        rid = self.ra.send(sid, "Measure the rhythm")["run_id"]
-        state = self.ra.wait(rid, ("failed", "completed", "waiting"), timeout=40)
+        live = getattr(self.model, "live", False)
+        prompt = ("先刷新工具，再检索 measure。用已授权的节奏测量工具实际测量时间戳 "
+                  "[2,7,36,41] 的间隔、最大间隔和总时长。保留原参数，只测一次。"
+                  "如果缺少工具请说明，不要自己计算。")
+        rid = self.ra.send(sid, prompt if live else "Measure the rhythm")["run_id"]
+        self.last_run = rid
+        state = self.ra.wait(rid, ("failed", "completed", "waiting"), timeout=120 if live else 40)
         rows = self.ra.api("GET", f"runs/{rid}/tool-calls")
         print(
             "run",
@@ -211,8 +239,19 @@ class Consumer:
         sid = self.ra.api(
             "POST", "sessions", dict(agent_id="musician", services=[self.toolset])
         )["id"]
-        matches = self.exercise(sid)
+        live = revised and os.getenv("ITERATION_REAL_PROBE") == "1" and not getattr(self, "live_done", False)
+        self.model.live = live
+        try:
+            matches = self.exercise(sid)
+        finally:
+            self.model.live = False
+        if live:
+            assert matches, "Real model did not use the approved tool"
+            self.live_done = True
+            print("Live provider RA run", self.last_run, flush=True)
         if not matches:
+            if len(self.model.prompts) > 1:
+                print("refresh", self.model.prompts[1][:380], flush=True)
             print("search", self.model.prompts[-1][:380], flush=True)
         (call,) = matches
         assert (

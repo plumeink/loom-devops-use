@@ -46,6 +46,12 @@ class Delivery(unittest.TestCase):
                 cwd=base / "package",
             )
             self.assertEqual(json.loads(result), {"items": []})
+            self.assertEqual(
+                json.loads(subprocess.check_output(
+                    [sys.executable, "-B", "devops.py", "--state", str(base / "state"), "supervise"],
+                    cwd=base / "package",
+                )), []
+            )
             with ZipFile(base / "out" / "loom-devops.zip") as z:
                 self.assertEqual(
                     set(z.namelist()), {"app.yaml", "worker.py", "services.json"}

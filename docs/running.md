@@ -57,6 +57,8 @@ ops get_operation '{"plan_ref":"REPLACE_B"}'
 
 ## 发布应用
 
+从 One 的项目卷提交应用时，参见[从开发申请到 Registry、OIC 与 RA 验收](iteration.md)。站点本机用 `devops.py iteration` 复核原包、绑定批准指纹、验证业务结果和处理回退。下面的离线配置也可继续用于已有项目。
+
 站点配置把每个 `provider=oic` 单元绑定到唯一的 OIS、通道、设备、包名、实例、受管 Service 及获准的版本。使用 `source=offline` 时，项目的 `kind=oiapp` 制品把 `version` 填为 64 位小写 ZIP SHA-256，`package` 填入对应包名。单元配置示例如下。
 
 ```json

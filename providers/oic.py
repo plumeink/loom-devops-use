@@ -16,8 +16,8 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def approved(conf, package, digest):
-    base = urlsplit(conf.get("url", ""))
+def valid_origin(url):
+    base = urlsplit(url)
     require(
         base.hostname
         and not (base.query or base.fragment or base.username or base.password)
@@ -28,6 +28,10 @@ def approved(conf, package, digest):
         ),
         "invalid_management_origin",
     )
+
+
+def approved(conf, package, digest):
+    valid_origin(conf.get("url", ""))
     require(
         conf.get("package") == package
         and conf.get("instance")
@@ -42,39 +46,54 @@ def approved(conf, package, digest):
     )
 
 
-def invoke(conf, action, **args):
-    body = dict(
-        service="oic-" + conf["host"],
-        action=action,
-        arguments=args,
-        expected_source=dict(channel=conf["channel"], app="oic", action=action),
-    )
+def request_json(conf, path, body=None, method=None):
+    valid_origin(conf["url"])
     key = os.environ.get(conf["token_env"])
     require(key, "management_not_connected")
+    headers = {"Content-Type": "application/json", "Authorization": "Bearer " + key}
+    if conf.get("ois_id"):
+        headers["Loom-Expected-Instance"] = conf["ois_id"]
     request = urllib.request.Request(
-        conf["url"].rstrip("/") + "/api/v1/exec",
-        compact(body).encode(),
-        {"Content-Type": "application/json", "Authorization": "Bearer " + key},
+        conf["url"].rstrip("/") + path,
+        compact(body).encode() if body is not None else None,
+        headers,
+        method=method,
     )
     try:
         client = urllib.request.build_opener(
             NoRedirect(), urllib.request.ProxyHandler({})
         )
         with client.open(request, timeout=45) as response:
-            reply = json.loads(response.read(1024 * 1024))
+            return json.loads(response.read(4 * 1024 * 1024))
     except urllib.error.HTTPError as error:
         raise Refusal(
             "management_rejected" if 400 <= error.code < 500 else "outcome_unknown"
         ) from None
     except (OSError, ValueError):
         raise Refusal("outcome_unknown") from None
+
+
+def service_call(conf, service, app, action, args):
+    body = dict(
+        service=service,
+        action=action,
+        arguments=args,
+        expected_source=dict(channel=conf["channel"], app=app, action=action),
+    )
+    reply = request_json(conf, "/api/v1/exec", body)
     require(
         isinstance(reply, dict)
         and isinstance(reply.get("result"), dict)
         and not reply.get("error"),
         "management_rejected",
     )
+    if conf.get("_receipt"):
+        conf["_receipt"](service, action, reply.get("call_id"), reply["result"])
     return reply["result"]
+
+
+def invoke(conf, action, **args):
+    return service_call(conf, "oic-" + conf["host"], "oic", action, args)
 
 
 def reconcile(conf, intent, package, digest):
@@ -83,7 +102,27 @@ def reconcile(conf, intent, package, digest):
     instance = conf["instance"]
     service = conf["service"]
     releases = conf["releases"]
-    source = releases[digest]
+    source = {"source": releases[digest], "sha256": digest}
+    origins = conf.get("registry_releases", {})
+    if origins:
+        require(digest in origins, "missing_registry_version")
+        origin = origins[digest]
+        source.update(
+            source="/".join([origin["name"], "app", origin["publisher"], package]),
+            version=origin["version"],
+        )
+
+    def verify_origin(view, sha):
+        if origins:
+            binding = view.get("registry") or {}
+            require(
+                sha in origins
+                and view.get("version") == origins[sha]["version"]
+                and view.get("source") == releases[sha]
+                and not binding.get("deprecated")
+                and all(binding.get(k) == v for k, v in origins[sha].items()),
+                "unexpected_registry_release",
+            )
 
     def call(action, **kwargs):
         return invoke(conf, action, **kwargs)
@@ -95,6 +134,7 @@ def reconcile(conf, intent, package, digest):
             old in releases and view.get("source") == releases[old],
             "unexpected_package",
         )
+        verify_origin(view, old)
         rows = view.get("instances", [])
         require(
             len(rows) == 1
@@ -116,8 +156,7 @@ def reconcile(conf, intent, package, digest):
         require(intent == "apply", "not_installed")
         plan = call(
             "plan_install",
-            source=source,
-            sha256=digest,
+            **source,
             instance=dict(name=instance, config=conf.get("config", {})),
             service=service,
         )
@@ -129,6 +168,7 @@ def reconcile(conf, intent, package, digest):
             and [p["name"] for p in plan["packages"]] == [package],
             "unexpected_plan",
         )
+        verify_origin(plan["packages"][0], digest)
         receipt = call("install_app", plan_id=plan["plan_id"])
         require(
             receipt.get("installed") and receipt.get("sha256") == digest,
@@ -137,14 +177,17 @@ def reconcile(conf, intent, package, digest):
     old, state = inspect()
     if old != digest:
         require(intent == "apply", "package_changed")
-        upgrade = dict(name=package, source=source, sha256=digest)
+        upgrade = dict(name=package, **source)
         plan = call("upgrade_app", **upgrade, dry_run=True)
         require(
             plan["sha256"] == digest
+            and plan.get("host") == conf["host"]
+            and plan.get("channel") == conf["channel"]
             and [p["name"] for p in plan["packages"]] == [package]
-            and all(x["instance_id"] == instance for x in plan["instances"]),
+            and [x["instance_id"] for x in plan["instances"]] == [instance],
             "unexpected_plan",
         )
+        verify_origin(plan["packages"][0], digest)
         if state["ready"] or state["autostart"]:
             call("stop_instance", instance_id=instance)
         call("upgrade_app", **upgrade)

@@ -8,6 +8,7 @@ Loom DevOps 的目标是让人和 Agent 用同一套发布记录管理普通项�
 
 ## 从哪里开始
 
+- [One 项目发布](docs/iteration.md)说明离线申请、批准、Registry 分发、指定 Agent 验收、撤权与回退。维护者可以[按版本授权自动发布和持续探测](docs/iteration.md#supervision)。
 - [规范入口](docs/spec/README.md)汇总目标、架构和验收。
 - [Agent 调用契约](docs/spec/reference/actions.md)列出五个 Service、20 个 Action 与预检、确认、断线查询示例。
 - [运行环境与依赖声明](docs/spec/reference/runtime.md)说明怎样选择宿主、独占沙盒、共享资源和已有设备。
