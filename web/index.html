@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Loom DevOps · 部署管理</title>
+<style>
+*{box-sizing:border-box}body{background:#f4f6f6;color:#18272c;margin:0;font:15px/1.6 system-ui,sans-serif}main,header{max-width:1140px;margin:auto;padding:24px 4vw}header,form,nav{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header b{margin-right:auto;font-size:19px}header{border-bottom:1px solid #d7e2e2}h1{font-size:28px;margin:0}h2{font-size:17px;margin:0 0 12px}section{background:white;border:1px solid #dce4e5;border-radius:14px;padding:20px;min-width:0}input,button,select,textarea{padding:9px 13px;border:1px solid #cad7d9;background:white;font:inherit;border-radius:8px;color:inherit;max-width:100%}button{cursor:pointer;font-weight:550}button:hover{background:#eef4f4}button.main{background:#105d53;color:white;border-color:#105d53}button:disabled{opacity:.5;cursor:default}nav{margin:12px 0}p,small{color:#56696f}.grid{display:grid;grid-template-columns:minmax(230px,1fr) minmax(0,2fr);gap:16px;margin:22px 0}#list button{width:100%;text-align:left;margin-bottom:6px;overflow-wrap:anywhere}#list button span{display:block;color:#597376;font-size:13px}pre,textarea{font:13px/1.7 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:445px;overflow:auto}textarea{width:100%;resize:vertical;margin-top:12px}#summary{color:#13554e}#result{background:#f4f7f7;border-radius:8px;padding:12px}#confirm{color:#952b14;border-color:#ca8b72}#message{min-height:22px;margin:0}#message[data-error]{color:#9b341d}@media(max-width:720px){.grid{grid-template-columns:1fr}header{gap:8px}}
+</style>
+<header><b>Loom DevOps</b><form id="login"><input type="password" autocomplete="off" aria-label="管理凭据" placeholder="本次管理凭据" required><button class="main">连接</button></form><button id="logout">断开</button></header>
+<main><h1>部署管理</h1><p id="message" aria-live="polite">输入站点签发的管理凭据，仅在此页内存中使用。</p>
+<div class="grid"><section><h2>资源</h2><form id="search"><input placeholder="搜索名称或引用" aria-label="搜索" style="width:100%"></form><nav><button id="reload">刷新</button><button id="next" disabled>下一页</button></nav><div id="list"></div></section>
+<section><h2 id="summary">选择项目、环境或部署</h2>
+<nav><button id="status">状态</button><button id="history">发布与操作</button><button id="health">检查健康</button><button id="updates">检查更新</button></nav>
+<pre id="result">连接后显示已授权的资源和操作记录。</pre><button id="progress" disabled>刷新操作进度</button></section></div>
+<section><h2>计划变更</h2><select id="action" aria-label="变更类型"></select>
+<textarea rows="5" id="args" aria-label="预检输入"></textarea>
+<nav><button class="main" id="preview">预检</button><label id="approval" hidden><input id="ack" type="checkbox">已收到站点负责人对这份计划的批准</label><button disabled id="confirm">确认执行这份计划</button></nav>
+<p>先核对上方的目标、影响范围和恢复方案。待审批时由站点负责人单独核准。断线后从原操作查询结果。</p></section></main>
+<script>
+const el=id=>document.getElementById(id), stale=Symbol()
+const actions={publish:'构建并发布',deploy:'安装已有版本',rollback:'回滚',build:'构建候选',change_runtime:'启停与扩容',undeploy:'下线',backup:'备份',restore:'恢复',prune:'清理旧制品',set_policy:'设置维护策略',save_project:'登记项目',remove_project:'移除登记'}
+let token='',target={},job=null,plan=null,cursor=null,epoch=0,version=0
+function notice(text,error=false){el('message').textContent=text;el('message').toggleAttribute('data-error',error)}
+function reset(){version++;plan=null;el('confirm').disabled=true;el('approval').hidden=true;el('ack').checked=false}
+function controls(connected){
+ for(const id of ['preview','reload','action','args','logout'])el(id).disabled=!connected
+ for(const id of ['status','history'])el(id).disabled=!connected||!Object.keys(target).length
+ for(const id of ['health','updates'])el(id).disabled=!connected||!target.deployment
+ el('search').elements[0].disabled=!connected
+}
+function show(v){el('result').textContent=JSON.stringify(v,null,2)}
+async function call(action,input){
+ if(!token)throw Error('请先连接')
+ const id=epoch
+ let r,data
+ try{
+  r=await fetch('/v1/call',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({action,input})})
+  data=await r.json()
+ }finally{if(id!==epoch)throw stale}
+ if(!r.ok)throw Error(data.error||'请求失败')
+ return data
+}
+function safe(fn){return async e=>{e.preventDefault();try{await fn()}catch(err){if(err!==stale)notice(err.message,true)}}}
+for(const [key,name] of Object.entries(actions))el('action').add(new Option(name,key))
+function example(){
+ reset()
+ const p=target.project||'',t=target.deployment?target:{deployment:''}
+ const d={build:{project:p,revision:''},publish:{...t,revision:''},deploy:{...t,release_id:''},rollback:{...t,release_id:''},change_runtime:{...t,intent:'restart'},backup:{...t,data:''},restore:{...t,data:'',destination:'new',backup_id:''},set_policy:{...t,expected_revision:0,changes:{on_failure:'pause'}},save_project:{mode:'create',project:'',source:''},remove_project:{project:p,expected_revision:1}}
+ el('args').value=JSON.stringify(d[el('action').value]||t,null,2)
+}
+function progress(data){show(data);job=data.operation_id?{operation_id:data.operation_id}:data.plan_ref?{plan_ref:data.plan_ref}:null;el('progress').disabled=!job}
+async function operation(ref){
+ reset()
+ const id=version,data=await call('get_operation',ref)
+ if(id===version)progress(data)
+}
+async function select(action='status'){
+ reset()
+ if(['healthcheck','check_updates'].includes(action)&&!target.deployment)throw Error('请先选择部署')
+ const id=version,data=await call(action,['history','status'].includes(action)?{target}:target)
+ if(id!==version)return
+ progress(data)
+ if(data.items)for(const op of data.items)if(op.operation_id){const btn=document.createElement('button');btn.textContent=op.action+' · '+op.status;btn.onclick=safe(()=>operation({operation_id:op.operation_id}));el('result').append(btn)}
+}
+async function load(more=false){
+ reset()
+ const id=version,q=el('search').elements[0].value
+ const res=await call('discover',{...(q?{query:q}:{}),...(more?{cursor}:{})})
+ if(id!==version)return
+ controls(true)
+ cursor=res.cursor;el('next').disabled=!cursor;el('list').replaceChildren()
+ notice('已连接 · 本页 '+res.items.length+' 项')
+ for(const row of res.items){
+ const btn=document.createElement('button'),meta=document.createElement('span')
+ btn.textContent=row.name||row[row.kind];meta.textContent=({project:'项目',environment:'环境',deployment:'部署'})[row.kind]+' '+(row.health||'');btn.append(meta)
+ btn.onclick=safe(async()=>{target={[row.kind]:row[row.kind]};controls(true);el('summary').textContent=row.name||row[row.kind];el('result').textContent='';job=null;el('progress').disabled=true;example();await select()})
+ el('list').append(btn)
+ }
+}
+function clear(){
+ epoch++;token='';target={};cursor=null;job=null
+ el('login').reset();el('search').reset();el('action').selectedIndex=0
+ el('next').disabled=el('progress').disabled=true
+ el('list').replaceChildren();el('result').textContent='';el('summary').textContent='选择项目、环境或部署'
+ controls(false);example();notice('已断开')
+}
+el('login').onsubmit=safe(async()=>{
+ const next=el('login').elements[0].value
+ clear();token=next;notice('正在连接…')
+ try{await load()}catch(err){if(err!==stale)clear();throw err}
+})
+el('logout').onclick=clear;el('search').onsubmit=safe(load);el('reload').onclick=safe(load);el('next').onclick=safe(()=>load(true))
+el('search').oninput=()=>{cursor=null;el('next').disabled=true}
+for(const [id,action] of Object.entries({status:'status',history:'history',health:'healthcheck',updates:'check_updates'}))el(id).onclick=safe(()=>select(action))
+el('action').onchange=example;el('args').oninput=reset;controls(false);example()
+el('progress').onclick=safe(()=>operation(job))
+function review(p){
+ plan=p;el('approval').hidden=!p.pending;el('ack').checked=false;el('confirm').disabled=p.pending
+}
+el('ack').onchange=()=>{el('confirm').disabled=!plan||!el('ack').checked}
+el('preview').onclick=safe(async()=>{
+ reset()
+ const id=version,action=el('action').value,pre=await call('preflight',{action,input:JSON.parse(el('args').value)})
+ if(id!==version)return
+ progress(pre)
+ if(pre.state==='ready'&&pre.plan_ref&&['approved','pending'].includes(pre.approval)){
+  review({action,ref:pre.plan_ref,pending:pre.approval==='pending'})
+ }
+ notice('预检 '+pre.state+' · '+(pre.approval||pre.code||''))
+ el('result').scrollIntoView({block:'nearest'})
+})
+el('confirm').onclick=safe(async()=>{
+ const p=plan
+ if(!p||(p.pending&&!el('ack').checked))return
+ reset()
+ const id=version
+ try{
+  const data=await call(p.action,{plan_ref:p.ref,confirm:true})
+  if(id!==version)return
+  progress(data);notice('已受理，按操作号刷新进度')
+ }catch(err){
+  if(id!==version||err===stale)return
+  if(err.message==='approval_required'){review(p);notice('尚未收到站点批准，请保留这份计划。',true);return}
+  notice(err.message+'。请先刷新原计划的操作进度。',true)
+ }
+})
+</script></html>

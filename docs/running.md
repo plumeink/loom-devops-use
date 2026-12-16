@@ -1,0 +1,93 @@
+# 安装和运行
+
+站点运行 Python 3.9 及以上。JSON 清单只用标准库。采用 YAML 文本的清单额外需要 PyYAML 6。容器任务需要已授权的 Docker 和 Compose v2。部署源、执行目录、管理口令、用户数据与安装包分别保管。
+
+## 取包
+
+在构建机运行 `python -B release.py dist/v1`，得到 `manager.zip`、`loom-devops.zip` 和 `SHA256SUMS`。先从信任的交付通道核验摘要。管理器解压到自己的程序目录，单独的 OIC 取得第二个包。应用包只带三份文件，不带站点配置、密钥、Docker 接口或执行器。无需 Agent 也能管理站点。
+
+```sh
+python3 -B devops.py --state /srv/ops/state init
+python3 -B devops.py pin /srv/ops/sources/demo-v1
+python3 -B devops.py --state /srv/ops/state call discover '{}'
+python3 -B devops.py --state /srv/ops/state serve --port 8850
+```
+
+首次运行 `init` 仅创建空的 site.json。仅站点维护者可写该目录。本机 CLI 以站点管理员执行。在目标机回环地址 127.0.0.1:8850 使用 Web 或经专用隧道访问。服务在后台受理作业和探针。由站点的进程管理器拉起 `serve` 并监测进程退出。没有常驻服务时，本地执行用 `call ACTION 'JSON' --wait` 或在受理后运行 `drain`。不应将管理口令或服务端口开放给通用工作区。
+
+## 登记一个固定版本
+
+以下为示例站点。部署源是专用只读目录，内含下面的 `deploy/deployment.yaml`，无工作卷和密钥。执行 `pin` 计算整个源目录的摘要，填入 `digest`。准备本机已有的 nginx:1.28-alpine，用 Docker inspect 返回的完整镜像 ID 填入 `pins`。示例中的环境变量指向一枚仅具有查询权限的站点凭据，至少 24 字节，交由进程管理器注入。
+
+```json
+{
+  "version": 1,
+  "sources": {"demo": {"project":"site", "current":"r1",
+    "revisions":{"r1":{"path":"/srv/ops/sources/demo-v1","digest":"REPLACE_TREE_DIGEST"}}}},
+  "pins": {"nginx:1.28-alpine":"sha256:REPLACE_WITH_IMAGE_ID"},
+  "environments":{"local":{"slots":{"www":{"project":"site","units":{
+    "web":{"provider":"docker","port":28181,"container_port":80,"url":"http://127.0.0.1:28181/"}
+  }}}}},
+  "grants":{"reader":{"token_env":"SITE_READER","projects":["site"],"environments":["local"],
+    "deployments":["*"],"actions":["discover","status","history","get_operation"],"audit":["others"]}}
+}
+```
+
+```json
+{
+  "version":1, "project":"site",
+  "artifacts":{"nginx":{"kind":"image","source":"offline","image":"nginx","version":"1.28-alpine"}},
+  "units":{"web":{"provider":"docker","artifact":"nginx"}},
+  "maintenance":{"on_failure":"rollback"}
+}
+```
+
+先预检后确认。预检结果显示目标、影响、依赖和计划号。下例用 Linux 站点本机执行，每次须填入刚核对的计划号。
+
+```sh
+ops() { python3 -B devops.py --state /srv/ops/state call "$@"; }
+ops preflight '{"action":"save_project","input":{"mode":"create","project":"site","source":"demo"}}'
+ops save_project '{"plan_ref":"REPLACE_A","confirm":true}' --wait
+ops preflight '{"action":"publish","input":{"project":"site","revision":"r1","environment":"local","name":"www"}}'
+ops publish '{"plan_ref":"REPLACE_B","confirm":true}' --wait
+ops get_operation '{"plan_ref":"REPLACE_B"}'
+```
+
+同一个计划只能生成一次操作。断线先查 `get_operation`。值为 `unknown` 时需要核对真实设备和目标版本，禁止直接重放有副作用的变更。旧版可恢复且站点指纹未变化时，维护者可在独占执行权下运行 `python3 -B devops.py --state /srv/ops/state recover OPERATION_ID` 尝试恢复已受影响的副本。失败时暂停。普通单容器替换可能短暂停机。Kit 的组合部署使用独立的入口、多个命名副本和每个副本自己的健康地址。
+
+## 发布应用
+
+站点配置把每个 `provider=oic` 单元绑定到唯一的 OIS、通道、设备、包名、实例、受管 Service 及获准的版本。使用 `source=offline` 时，项目的 `kind=oiapp` 制品把 `version` 填为 64 位小写 ZIP SHA-256，`package` 填入对应包名。单元配置示例如下。
+
+```json
+{
+  "provider":"oic","url":"https://oi.example.org","token_env":"STUDIO_APP_MANAGER",
+  "channel":"studio","host":"studio","package":"rhythm-use","instance":"meter",
+  "service":{"name":"rhythm-use","actions":["measure"]},
+  "releases":{"REPLACE_SHA256":"/approved/rhythm-use.zip"}
+}
+```
+
+1. 源文件由目标 OIC 读取。先核对制品和代码，目标机通过本机信任配置批准具体来源和摘要。DevOps 没有更改该信任表的接口。
+2. OIS 授予独立部署者 `oic-studio` 所需的管理成员，并限制可发布的 Service。管理器只向指定的 `channel / oic / action` 发起请求。发布需要清单声明、目标信任、管理权限和可发布范围同时满足。
+3. 安装时绑定预检返回的计划并核对实例。升级先预览，独占包和对应实例才可切换。完成后重新读取版本、就绪、登记与发布状态。旧版和新版记录需同时保留，撤销上版授权后无法再回滚到它。
+4. 独立消费者取得业务授权并刷新服务目录后再调用，管理授权与业务授权分开。One 沙箱生成的项目仍需上述交接。示例见 [OIS 与 OIC 实测](../tests/oi_release.py)。
+
+## 组合、维护与限制
+
+- [One 集群工具](https://github.com/wyw-ai/loom-oi-server-kit/tree/main/deploy/one-cluster) 负责引导、锁定、入口和业务验收。初次接管检查 6 个实际副本和发布清单。普通滚动只切换声明内的服务。对单写实例的替换另走 Kit 停写、加密备份、重启、健康复核和 `import_maintenance`。该交接注销跨检查点的普通回滚，旧数据要走离线恢复。
+- 单机互斥依赖管理目录的文件锁。不要把同一目录当多机选主。源与站点配置必须由维护者保护。原生程序、专用沙盒、外部备份和构建可由受信任的站点适配器实现。依赖匹配和配额检查已实现，通用桌面供应、跨机租约和所有上游自动升级尚未验收。
+- `set_policy` 配合 slot 中的 `monitor` 执行周期检查。监测身份单独授权，连续失败达到阈值、策略允许且有健康前版时才能自动回退。窗口为 UTC 小时。维护作业同样保留受理与执行记录。只允许清理预检列出且已失去引用的受管制品。
+- 用 `python -B -m unittest discover -s tests` 验证计划、审批、恢复、依赖、包和交接边界。用 `python -B tests/oi_e2e.py` 验证五组 Service，`LOOM_OI_BIN` 指向 OIS/OIC 二进制目录。Linux 的 `tests/rolling_linux.py` 在独立的 Compose 项目模拟第二副本故障。包联测仅在无外网、非特权、一次性 Linux 容器运行。不要对在线站点执行故障注入。
+
+### 验收 One 开发的两个应用版本
+
+在隔离 Linux 机器预装初装锁里的镜像并审核两个包的实现。以下命令只使用本机 Docker，测试目录和 RA 测试夹具须可供容器内普通用户读取。提供 `rhythm-use` 的首版和增加总时长的第二版，分别核准 ZIP 的 SHA-256。测试入口只挂载选定的测试代码和两个包，不挂载实际站点。
+
+~~~sh
+python3 -B tests/run_iteration.py --lock "$DELIVERY/release.lock.json" \
+  --harness ../loom-remote-agent/tests/harness.py \
+  --first "$V1" --first-sha "$V1_SHA" --second "$V2" --second-sha "$V2_SHA"
+~~~
+
+测试新建只含回环接口的一次性环境。DevOps 通过 OIC 计划和安装。RA 等待目录发现，仅为测试 Agent 授予 measure 成员。新 Session 刷新后通过 Code Mode、Core、OIS 和目标 OIC 执行。验证旧会话没有自动增加 Service、OIC 重启、升级后新结果、回退后换 RA 目录重试、撤权后停止披露，最后停用并卸载。使用真实 PG、Redis、RA 和 OI。模型用预设请求保证断言可复现，授权由夹具中的测试管理员执行。此用例不会向真实站点授予安装或管理权。

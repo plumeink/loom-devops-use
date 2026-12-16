@@ -1,0 +1,326 @@
+"""Single-writer host executor. Always write intent before changing a replica."""
+
+from copy import deepcopy
+
+from manager.plan import recheck
+from manager.state import Grant, now
+from providers import runtime as rt
+from sdk.contract import Refusal, digest, new, require
+
+
+def save(db, op, step, **evidence):
+    op["steps"].append(dict(at=now(), step=step, **evidence))
+    db.put("operation", op["operation_id"], op)
+
+
+def finish(db, op, status, **facts):
+    op.update(status=status, finished=now(), **facts)
+    save(db, op, status)
+
+
+def remember(db, op, dep):
+    dep["revision"] += 1
+    dep["observed_at"] = now()
+    db.put("deployment", dep["deployment"], dep)
+    finish(db, op, "succeeded", actual=dep.get("release_id"), health=dep["health"])
+
+
+def run(db, op):
+    site = db.site()
+    key = op["operation_id"]
+    a = op["action"]
+    plan = db.get("plan", op["plan_ref"])
+    grant = Grant(site, op["actor"])
+    bound = plan["bound"]
+    inputs = plan["args"]
+    deployed = bound.get("deployed", {})
+    ref = op.get("deployment")
+    old = db.get("deployment", ref, False) if ref else None
+    if old and old["state"] == "removed":
+        old = None
+    if op["status"] == "running":
+        if op.get("touched") and a in ("publish", "deploy", "rollback"):
+            require(plan["site_hash"] == digest(site), "outcome_unknown")
+            return recover(db, site, op, old, deployed, "interrupted")
+        if a not in ("healthcheck", "build"):
+            raise Refusal("outcome_unknown")
+    if a != "healthcheck":
+        recheck(db, site, grant, plan)
+    else:
+        grant.check(a, op)
+        require(old and old["revision"] == deployed["revision"], "stale_plan")
+    op["status"] = "running"
+    save(db, op, "started")
+    if a in ("remove_project", "save_project"):
+        project = op["project"]
+        if a == "remove_project":
+            entry = dict(db.get("project", project), removed=True)
+        else:
+            entry = bound["record"]
+        with db.atomic():
+            db.put("project", project, entry)
+            finish(db, op, "succeeded", revision=entry["revision"])
+        return
+    if a in ("build", "publish"):
+        candidate = deepcopy(bound["candidate"])
+        save(db, op, "build", digest=candidate["digest"])
+        candidate["artifacts"] = rt.build(site, candidate)
+        rid = "rel-" + digest(candidate)[:32]
+        candidate.update(release_id=rid, created=now())
+        op["release_id"] = rid
+        with db.atomic():
+            db.put("release", rid, candidate)
+            save(db, op, "verified", release_id=rid)
+            if a == "build":
+                return finish(db, op, "succeeded")
+            if site["sources"][candidate["source"]].get("approve_digest"):
+                return finish(
+                    db, op, "succeeded", deployed=False, next="preflight deploy"
+                )
+    if a in ("publish", "deploy", "rollback"):
+        rid = op["release_id"]
+        candidate = db.get("release", rid)
+        rt.root_for(site, candidate)
+        spec = candidate["spec"]
+        slot = rt.config_for(
+            site["environments"][op["environment"]], deployed["name"], candidate
+        )
+        policy = spec["document"].get("maintenance", {})
+        rt.verify(slot, policy.get("before_update", []))
+        if old and "compose" in spec:
+            baseline = db.get("release", old["release_id"])
+            require("compose" in baseline["spec"], "topology_changed")
+        op["touched"] = []
+        try:
+            if not old:
+                manage_bound(db, slot, op, deployed, candidate, "prepare")
+            for name in spec["sequence"]:
+                require(digest(db.site()) == plan["site_hash"], "authority_changed")
+                op["touched"].append(name)
+                save(db, op, "switching", unit=name)
+                rt.action(
+                    site, slot, deployed, candidate, name, "apply", key + ":" + name
+                )
+                save(db, op, "healthy", unit=name)
+            rt.verify(
+                slot, policy.get("verify", []) + deployed["policy"].get("checks", [])
+            )
+        except Exception as exc:
+            code = getattr(exc, "code", "provider_failed")
+            if code == "outcome_unknown":
+                raise
+            if (
+                deployed["policy"].get("on_failure", policy.get("on_failure", "pause"))
+                == "rollback"
+            ):
+                return recover(db, site, op, old, deployed, code)
+            finish(db, op, "waiting", code=code, recovery="paused")
+            return
+        if old and old["release_id"] != rid:
+            deployed["previous"] = old["release_id"]
+        deployed.update(
+            release_id=rid,
+            state="running",
+            health="healthy",
+            version=candidate["revision"],
+        )
+        deployed["versions"][rid] = deployed["bindings"]
+        with db.atomic():
+            remember(db, op, deployed)
+        return
+    release = db.get("release", old["release_id"])
+    slot = rt.config_for(site["environments"][op["environment"]], old["name"], release)
+    if a == "set_policy":
+        old["policy"].update(inputs["changes"])
+        old["policy_revision"] += 1
+    elif a in ("healthcheck", "change_runtime", "undeploy"):
+        intent = inputs.get("intent", "probe" if a == "healthcheck" else "undeploy")
+        if intent == "scale":
+            old["replicas"] = inputs["replicas"]
+        try:
+            steps = release["spec"]["sequence"]
+            for unit in reversed(steps) if intent in ("stop", "undeploy") else steps:
+                save(db, op, intent, unit=unit)
+                rt.action(site, slot, old, release, unit, intent, key + ":" + unit)
+            if intent == "undeploy":
+                manage_bound(db, slot, op, old, release, "release")
+            if intent not in ("stop", "undeploy"):
+                rt.verify(
+                    slot,
+                    release["spec"]["document"].get("maintenance", {}).get("verify", [])
+                    + old["policy"].get("checks", []),
+                )
+        except Refusal as e:
+            old.update(health="unhealthy", observed_at=now())
+            incident = inputs.get("incident") or new("incident")
+            with db.atomic():
+                db.put(
+                    "incident",
+                    incident,
+                    dict(
+                        incident=incident,
+                        project=op["project"],
+                        environment=op["environment"],
+                        deployment=ref,
+                        operation_id=key,
+                        state="open",
+                        code=e.code,
+                        at=now(),
+                    ),
+                )
+                db.put("deployment", ref, old)
+                finish(
+                    db,
+                    op,
+                    "failed" if a == "healthcheck" else "unknown",
+                    incident=incident,
+                    code=e.code,
+                )
+            return
+        old["state"] = {"stop": "stopped", "undeploy": "removed"}.get(intent, "running")
+        old["health"] = "healthy" if old["state"] == "running" else "inactive"
+        if inputs.get("incident"):
+            alert = db.get("incident", inputs["incident"])
+            db.put(
+                "incident",
+                inputs["incident"],
+                dict(alert, state="resolved", resolved_by=key),
+            )
+    elif a in ("backup", "restore"):
+        store = db.path / "backups"
+        store.mkdir(mode=0o700, exist_ok=True)
+        if a == "backup" or inputs.get("destination") == "replace":
+            bid = new("backup")
+            record = rt.backup(site, slot, old, inputs["data"], store, bid)
+            db.put(
+                "backup",
+                bid,
+                dict(
+                    record,
+                    project=old["project"],
+                    environment=old["environment"],
+                    created=now(),
+                ),
+            )
+            op["backup_id"] = bid
+            save(db, op, "backup_verified", backup_id=bid)
+        if a == "restore":
+            rt.restore(
+                slot,
+                db.get("backup", inputs["backup_id"]),
+                inputs["destination"],
+                store,
+                key,
+            )
+            op["restored_to"] = inputs["destination"]
+    elif a == "prune":
+        for rid in plan["effect"]["candidates"]:
+            release = db.get("release", rid)
+            keep = {
+                i
+                for k, r in db.all("release").items()
+                if k != rid and not r.get("pruned")
+                for i in r["artifacts"].values()
+            }
+            for name, img in release["artifacts"].items():
+                if img in keep or not img.startswith("sha256:"):
+                    continue
+                # Remove only our own build tag. Never delete by image ID or touch volumes.
+                tag = "loom-managed:" + digest([release["digest"], name])[:32]
+                if rt.docker("images", "-q", tag) and rt.image_id(tag) == img:
+                    rt.docker("image", "rm", tag)
+            db.put("release", rid, dict(release, pruned=True))
+            save(db, op, "pruned", release_id=rid)
+    else:
+        raise Refusal("invalid_action")
+    with db.atomic():
+        remember(db, op, old)
+
+
+def manage_bound(db, slot, op, dep, candidate, verb):
+    for k, item in dep["bindings"].items():
+        if item["mode"] == "dedicated":
+            save(db, op, verb + "_dependency", dependency=k)
+            rt.adapter(
+                slot["sandbox"],
+                verb,
+                dict(
+                    operation=op["operation_id"] + ":" + verb + ":" + k,
+                    deployment=dep["deployment"],
+                    dependency=k,
+                    retain=True,
+                    template=candidate["spec"]["templates"][k],
+                    artifacts=candidate["artifacts"],
+                ),
+            )
+
+
+def recover(db, site, op, old, dep, code):
+    desired = db.get("release", op["release_id"])
+    prior = db.get("release", old["release_id"]) if old else desired
+    slot = rt.config_for(site["environments"][dep["environment"]], dep["name"], prior)
+    save(db, op, "recovering", code=code)
+    try:
+        for unit in reversed(op["touched"]):
+            rt.action(
+                site,
+                slot,
+                old or dep,
+                prior,
+                unit,
+                "apply" if old else "undeploy",
+                op["operation_id"] + ":recovery:" + unit,
+            )
+            save(db, op, "recovered", unit=unit)
+        if not old:
+            manage_bound(db, slot, op, dep, prior, "release")
+        else:
+            for unit in prior["spec"]["sequence"]:
+                rt.action(
+                    site,
+                    slot,
+                    old,
+                    prior,
+                    unit,
+                    "stop" if old["state"] == "stopped" else "probe",
+                    op["operation_id"] + ":verify:" + unit,
+                )
+            if old["state"] != "stopped":
+                rt.verify(
+                    slot,
+                    prior["spec"]["document"].get("maintenance", {}).get("verify", [])
+                    + old["policy"].get("checks", []),
+                )
+    except Exception:
+        finish(db, op, "unknown", code=code, recovery="verification_failed")
+        return
+    finish(
+        db,
+        op,
+        "failed",
+        code=code,
+        recovery="restored" if old else "removed",
+        actual=old and old["release_id"],
+    )
+
+
+def drain(db):
+    with db.leader():
+        for op in reversed(list(db.all("operation").values())):
+            if op["status"] not in ("queued", "running"):
+                continue
+            try:
+                run(db, op)
+            except Exception as e:
+                reason = getattr(e, "code", "executor_error")
+                state = (
+                    "unknown"
+                    if reason == "outcome_unknown"
+                    or (
+                        op["status"] == "running"
+                        and op["action"] not in ("build", "healthcheck")
+                        and reason == "executor_error"
+                    )
+                    else "failed"
+                )
+                finish(db, op, state, code=reason)

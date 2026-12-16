@@ -1,0 +1,79 @@
+"""Build redistributable, deterministic manager and OIApp archives without site data."""
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from zipfile import ZipFile, ZipInfo
+
+from sdk.contract import CALLS, GROUPS
+
+ROOT = Path(__file__).resolve().parent
+
+
+def archive(paths, out, prefix=""):
+    with ZipFile(out, "x") as package:
+        for path in sorted(paths):
+            source = ROOT / path
+            if source.is_symlink() or not source.resolve().is_relative_to(ROOT):
+                raise ValueError("Invalid release input")
+            info = ZipInfo(path.removeprefix(prefix))
+            info.create_system = 3
+            info.external_attr = 0o100644 << 16
+            body = source.read_bytes().replace(b"\r\n", b"\n")
+            if path.endswith(".py"):
+                compile(body, path, "exec")
+            package.writestr(info, body)
+    return hashlib.sha256(out.read_bytes()).hexdigest()
+
+
+def build(output):
+    actions = json.loads((ROOT / "app/app.yaml").read_text(encoding="utf-8"))["actions"]
+    groups = json.loads((ROOT / "app/services.json").read_text(encoding="utf-8"))
+    if set(actions) != set(CALLS) or groups != {
+        k: v.split() for k, v in GROUPS.items()
+    }:
+        raise ValueError(
+            "Run python -B -m sdk.generate and review the resulting contract"
+        )
+    names = [
+        "devops.py",
+        "bundle.py",
+        "manager/api.py",
+        "manager/state.py",
+        "manager/plan.py",
+        "manager/maintenance.py",
+        "providers/runtime.py",
+        "providers/oic.py",
+        "web/index.html",
+        "web/server.py",
+        "sdk/manifest.py",
+        "sdk/contract.py",
+        "executor/jobs.py",
+    ]
+    output = Path(output)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=output.parent) as staging:
+        scratch = Path(staging)
+        digests = {
+            "manager.zip": archive(names, scratch / "manager.zip"),
+            "loom-devops.zip": archive(
+                ["app/worker.py", "app/app.yaml", "app/services.json"],
+                scratch / "loom-devops.zip",
+                "app/",
+            ),
+        }
+        (scratch / "SHA256SUMS").write_text(
+            "".join(f"{v}  {k}\n" for k, v in digests.items()), encoding="utf-8"
+        )
+        output.mkdir()
+        for filename in (*digests, "SHA256SUMS"):
+            (scratch / filename).replace(output / filename)
+    return digests
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", type=Path)
+    print(json.dumps(build(parser.parse_args().directory)))
