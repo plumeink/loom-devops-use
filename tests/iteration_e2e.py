@@ -334,7 +334,17 @@ def run(root, stack, bins, app, consumer=None, local_ra=False, supervised=False)
     )
 
     def cmd(verb, id, *proof):
-        return command(db, [verb, "music", f"r{id}", *proof])
+        # The manager commits the phase before it finishes exporting the
+        # receipt and releasing its site lock. Only retry a busy status read.
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                return command(db, [verb, "music", f"r{id}", *proof])
+            except Refusal as exc:
+                if not (supervised and verb == "status" and exc.code == "executor_busy"
+                        and time.monotonic() < deadline):
+                    raise
+                time.sleep(0.1)
 
     def approve(i):
         r = cmd("review", i)

@@ -16,7 +16,12 @@ class Delivery(unittest.TestCase):
     def test_install_without_checkout(self):
         with TemporaryDirectory() as tmp:
             base = Path(tmp)
-            self.assertEqual(build(base / "out"), build(base / "again"))
+            hashes = build(base / "out")
+            self.assertEqual(hashes, build(base / "again"))
+            self.assertEqual(
+                (base / "out" / "SHA256SUMS").read_bytes(),
+                b"".join(f"{digest}  {name}\n".encode("ascii") for name, digest in hashes.items()),
+            )
             with ZipFile(base / "out" / "manager.zip") as z:
                 self.assertNotIn("site.json", z.namelist())
                 z.extractall(base / "package")

@@ -68,8 +68,9 @@ def build(output):
                 "app/",
             ),
         }
-        (scratch / "SHA256SUMS").write_text(
-            "".join(f"{v}  {k}\n" for k, v in digests.items()), encoding="utf-8"
+        # sha256sum on Linux treats a CR in a Windows line ending as part of the filename.
+        (scratch / "SHA256SUMS").write_bytes(
+            "".join(f"{v}  {k}\n" for k, v in digests.items()).encode("ascii")
         )
         output.mkdir()
         for filename in (*digests, "SHA256SUMS"):
