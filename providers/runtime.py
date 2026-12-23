@@ -20,6 +20,7 @@ def command(argv, timeout=120, stdin=None):
         result = subprocess.run(
             argv,
             input=stdin,
+            env={k: v for k, v in os.environ.items() if k.upper() != "LOOM_DEVOPS_DATABASE_URL"},
             stdin=None if stdin is not None else subprocess.DEVNULL,
             capture_output=True,
             timeout=timeout,
@@ -224,6 +225,12 @@ def adapter(config, action, payload):
         raise Refusal("provider_invalid_response") from None
 
 
+def _shape(doc, name):
+    endpoints = [v for v in doc.get("endpoints", {}).values() if v["unit"] == name]
+    require(len(endpoints) == 1, "unique_replica_endpoint_required")
+    return endpoints[0]
+
+
 def config_for(env, ref, release):
     # One site slot has exactly one owner. A second deployment cannot claim it.
     slot = env.get("slots", {}).get(ref)
@@ -250,7 +257,10 @@ def config_for(env, ref, release):
             unit=name,
         )
         checks.update(unit.get("ready", []))
-        if unit["provider"] == "docker":
+        if unit["provider"] == "docker" and "members" in conf:
+            from providers import replicas
+            replicas.validate(conf, _shape(doc, name))
+        elif unit["provider"] == "docker":
             require(
                 conf.get("url")
                 and 0 < int(conf["port"]) <= 65535
@@ -321,7 +331,10 @@ def action(site, slot, dep, release, name, intent, key):
     unit = spec["document"]["units"][name]
     conf = slot["units"][name]
     artifact = release["artifacts"][unit["artifact"]]
-    if unit["provider"] == "docker":
+    if unit["provider"] == "docker" and "members" in conf:
+        from providers import replicas
+        replicas.action(site, dep, name, conf, intent, artifact, _shape(spec["document"], name))
+    elif unit["provider"] == "docker":
         cname = docker_name(dep["deployment"], name)
         row = current(cname)
         if intent == "stop":

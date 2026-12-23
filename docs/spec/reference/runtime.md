@@ -5,7 +5,7 @@
 ## 应用作者交付的文件
 
 - `app.yaml` 继续描述 OIApp 的入口、业务 Action 与事件。单独由 OIC 安装的应用仍可只交标准包。
-- `deploy/deployment.yaml` 描述项目的制品、运行单元、依赖、就绪条件与维护要求。只有绑定特殊运行环境时才需要额外的 `environment.yaml`。同一模板可供多个单元使用。
+- `deploy/deployment.yaml` 描述项目的制品、运行单元、逻辑网络端点、依赖、就绪条件与维护要求。只有绑定特殊运行环境时才需要额外的 `environment.yaml`。同一模板可供多个单元使用。
 - 站点把实际主机、可用设备、已批准模板、配额与凭据引用放在受控配置中。组合方案可以锁定版本与默认绑定。OI Bundle 只负责安装与实例初始化。应用不得携带站点凭据或自行给自己授权。
 
 下面两份文件位于同一 `deploy/` 目录，使用同一份 `minecraft-use` 源码。示例版本和容量仅供验收，游戏客户端由授权方提供。模板构建步骤和游戏适配由应用作者负责。
@@ -80,6 +80,7 @@ provision:
 | 制品 | `artifacts` 以项目内唯一键命名。`kind` 为 `oiapp / image / binary`，`source` 为 `project / registry / offline`。项目自身包从所属清单构建，镜像与二进制提供 `build` 入口。外部制品以对应的 `package / image / binary` 名称和固定 `version` 定位。版本只用于解析，发布前核验来源、平台、制品摘要及模板修订。仅构建和获取本次实际需要的制品 |
 | 依赖 | `dependencies` 可省略。`kind: environment` 关联模板和绑定模式。`kind: deployment` 以 `project`、`capabilities`、`version` 和 `ready` 约束已受管服务。`kind: resource` 以 `capabilities` 和 `ready` 约束已有资源。需要的应用包若自行随项目运行，直接列为 `units`，不用另登记一份部署 |
 | 运行单元 | `units` 至少一个。`provider` 为 `oic / docker / native`，分别引用包、镜像或二进制。`bindings` 把单元的输入槽映射到依赖键。`requires` 引用同项目的前置单元。缺省均为空。槽位名称必须受运行适配器支持。多个槽指向同一依赖只解析和准备一次 |
+| 网络端点 | `endpoints` 为[目标扩展](ingress.md#endpoint)，可省略。每项引用本项目的 `unit`，同一逻辑单元可有多个端点。声明不开放公网。域名与访问策略由部署的 `ingress` 提供，不写入制品或 `bindings` |
 | 模板 | `provider: sandbox` 可按 `provision` 创建独占环境，`image` 引用镜像键。`provider: host` 只检查已有宿主能力。`capabilities` 是必须同时满足的条件。按需要声明正数 CPU、内存、GPU 配额。未声明的资源仍受站点限额约束 |
 | 数据 | `provision.data` 以逻辑名区分持久数据。`mount` 是容器内的挂载位置，宿主路径由资源所有者解析。v1 持久数据只允许 `retention: retain`，临时文件由环境单独管理。备份和恢复用逻辑名，如 `game_data`。工作区文件通过 Workspace 的授权范围另行挂载 |
 | 探针与维护 | `ready` 列出各阶段都须通过的检查，`maintenance` 可声明变更前条件、业务验证和 `rollback / pause`。缺省失败暂停并保留现场。名称解析到与制品或模板一起核验的检查定义，缺失、无超时或越权即阻塞。持久数据兼容性不明时禁止自动切换 |

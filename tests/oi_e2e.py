@@ -32,7 +32,7 @@ def test():
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
         root = Path(tmp)
         db = Store(root / "control")
-        stack.callback(db.db.close)
+        stack.callback(db.close)
         grant = secrets.token_hex(32)
         os.environ["LAB_MANAGER"] = grant
         stack.callback(os.environ.pop, "LAB_MANAGER")
@@ -213,7 +213,7 @@ def test():
         assert call("save_project", args) == done
         assert call("status", dict(target=dict(project="trial")))["revision"] == 1
         print(
-            "PASS OIS / OIC / loom-devops / manager: 20 actions, 5 service groups, scoped listing, approved registration, replay"
+            "PASS OIS / OIC / loom-devops / manager: 21 actions, 5 service groups, scoped listing, approved registration, replay"
         )
 
 

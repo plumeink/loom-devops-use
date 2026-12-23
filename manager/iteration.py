@@ -292,6 +292,7 @@ def connection_check(conf):
     ]
     if "ra" in conf:
         keys.append(conf["ra"]["token_env"])
+    require(all(k.upper() != "LOOM_DEVOPS_DATABASE_URL" for k in keys), "invalid_token_env")
     values = {os.environ.get(key) for key in keys}
     require(len(values) == len(keys) and all(values), "separate_credentials_required")
 

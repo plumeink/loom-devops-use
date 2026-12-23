@@ -2,6 +2,9 @@
 
 from copy import deepcopy
 
+import psycopg
+
+from manager import routing
 from manager.plan import recheck
 from manager.state import Grant, now
 from providers import runtime as rt
@@ -19,6 +22,7 @@ def finish(db, op, status, **facts):
 
 
 def remember(db, op, dep):
+    routing.record(db, op, dep)
     dep["revision"] += 1
     dep["observed_at"] = now()
     db.put("deployment", dep["deployment"], dep)
@@ -42,6 +46,10 @@ def run(db, op):
         if op.get("touched") and a in ("publish", "deploy", "rollback"):
             require(plan["site_hash"] == digest(site), "outcome_unknown")
             return recover(db, site, op, old, deployed, "interrupted")
+        if a == "set_ingress" and op.get("network_tx"):
+            require(plan["site_hash"] == digest(site), "outcome_unknown")
+            routing.restore(db, site, op)
+            return finish(db, op, "failed", code="interrupted", recovery="restored")
         if a not in ("healthcheck", "build"):
             raise Refusal("outcome_unknown")
     if a != "healthcheck":
@@ -105,10 +113,17 @@ def run(db, op):
             rt.verify(
                 slot, policy.get("verify", []) + deployed["policy"].get("checks", [])
             )
+            deployed.update(state="running")
+            routing.apply(db, site, op, bound, deployed, candidate)
+        except psycopg.Error:
+            # A checkpoint may have committed. Reconcile it on a fresh session
+            # before performing any more host actions, including recovery.
+            raise
         except Exception as exc:
             code = getattr(exc, "code", "provider_failed")
             if code == "outcome_unknown":
                 raise
+            routing.restore(db, site, op)
             if (
                 deployed["policy"].get("on_failure", policy.get("on_failure", "pause"))
                 == "rollback"
@@ -130,14 +145,34 @@ def run(db, op):
         return
     release = db.get("release", old["release_id"])
     slot = rt.config_for(site["environments"][op["environment"]], old["name"], release)
-    if a == "set_policy":
+    if a == "set_ingress":
+        try:
+            routing.apply(db, site, op, bound, old, release)
+        except psycopg.Error:
+            raise
+        except Exception:
+            routing.restore(db, site, op)
+            raise
+    elif a == "set_policy":
         old["policy"].update(inputs["changes"])
         old["policy_revision"] += 1
     elif a in ("healthcheck", "change_runtime", "undeploy"):
         intent = inputs.get("intent", "probe" if a == "healthcheck" else "undeploy")
+        original = deepcopy(old)
+        before = intent in ("stop", "undeploy") or (
+            intent == "scale"
+            and inputs["replicas"] < old.get("replicas", slot.get("max_replicas", 0))
+        )
         if intent == "scale":
             old["replicas"] = inputs["replicas"]
         try:
+            old["state"] = {"stop": "stopped", "undeploy": "removed"}.get(
+                intent, "running"
+            )
+            if before:
+                routing.apply(db, site, op, bound, old, release)
+                if op.get("network_tx"):
+                    op["network_tx"]["detached"] = True
             steps = release["spec"]["sequence"]
             for unit in reversed(steps) if intent in ("stop", "undeploy") else steps:
                 save(db, op, intent, unit=unit)
@@ -150,7 +185,23 @@ def run(db, op):
                     release["spec"]["document"].get("maintenance", {}).get("verify", [])
                     + old["policy"].get("checks", []),
                 )
+            if intent == "probe" and old.get("ingress"):
+                routing.observe(site, old)
+            elif not before:
+                routing.apply(db, site, op, bound, old, release)
         except Refusal as e:
+            detached = op.get("network_tx", {}).get("detached")
+            if not detached:
+                routing.restore(db, site, op)
+            old = original
+            if detached:
+                # Some members may already have stopped. Never point traffic
+                # back to them until the operator has reconciled the operation.
+                old.update(
+                    ingress_status="unknown", public_checks=[], ingress_error=e.code
+                )
+                old.pop("ingress_retry_at", None)
+                op["recovery"] = "kept_drained"
             old.update(health="unhealthy", observed_at=now())
             incident = inputs.get("incident") or new("incident")
             with db.atomic():
@@ -260,6 +311,7 @@ def recover(db, site, op, old, dep, code):
     prior = db.get("release", old["release_id"]) if old else desired
     slot = rt.config_for(site["environments"][dep["environment"]], dep["name"], prior)
     save(db, op, "recovering", code=code)
+    routing.restore(db, site, op)
     try:
         for unit in reversed(op["touched"]):
             rt.action(
@@ -291,6 +343,8 @@ def recover(db, site, op, old, dep, code):
                     prior["spec"]["document"].get("maintenance", {}).get("verify", [])
                     + old["policy"].get("checks", []),
                 )
+    except psycopg.Error:
+        raise
     except Exception:
         finish(db, op, "unknown", code=code, recovery="verification_failed")
         return
@@ -306,11 +360,13 @@ def recover(db, site, op, old, dep, code):
 
 def drain(db):
     with db.leader():
-        for op in reversed(list(db.all("operation").values())):
+        for op in reversed(db.pending().values()):
             if op["status"] not in ("queued", "running"):
                 continue
             try:
                 run(db, op)
+            except psycopg.Error:
+                raise
             except Exception as e:
                 reason = getattr(e, "code", "executor_error")
                 state = (

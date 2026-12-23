@@ -7,6 +7,7 @@ import tempfile
 import threading
 import urllib.request
 import uuid
+from contextlib import closing
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -18,9 +19,8 @@ from sdk.contract import compact
 from sdk.manifest import sha, snapshot
 
 
-def trial(root):
+def trial(root, db):
     project = "one-trial-" + uuid.uuid4().hex[:10]
-    db = Store(root / "manager")
     ports = []
     for _ in range(2):
         with socket.socket() as s:
@@ -168,5 +168,7 @@ def trial(root):
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory(dir=Path.cwd()) as root:
-        trial(Path(root).resolve())
+    with tempfile.TemporaryDirectory(dir=Path.cwd()) as folder:
+        root = Path(folder).resolve()
+        with closing(Store(root / "manager")) as db:
+            trial(root, db)

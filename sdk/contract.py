@@ -69,7 +69,7 @@ def fields(obj, required="", opt=""):
 GROUPS = {
     "devops-observe": "discover status history get_operation diagnose preflight",
     "devops-release": "build publish deploy rollback",
-    "devops-runtime": "change_runtime undeploy",
+    "devops-runtime": "change_runtime set_ingress undeploy",
     "devops-maintenance": "check_updates healthcheck backup prune",
     "devops-admin": "save_project remove_project set_policy restore",
 }
@@ -78,10 +78,11 @@ CHANGES = {
     "save_project": ("mode project source", "manifest expected_revision"),
     "remove_project": ("project expected_revision", ""),
     "build": ("project revision", ""),
-    "publish": ("revision", "deployment project environment name bindings"),
-    "deploy": ("release_id", "deployment project environment name bindings"),
+    "publish": ("revision", "deployment project environment name bindings ingress"),
+    "deploy": ("release_id", "deployment project environment name bindings ingress"),
     "rollback": ("deployment release_id", ""),
     "change_runtime": ("deployment intent", "replicas"),
+    "set_ingress": ("deployment", "expected_revision add update remove"),
     "undeploy": ("deployment", ""),
     "set_policy": ("deployment expected_revision changes", ""),
     "backup": ("deployment data", ""),
@@ -112,6 +113,9 @@ def check(action, args, preflight=False):
             label(next(iter(value.values())))
         elif key in ("input", "bindings", "changes"):
             require(type(value) is dict)
+        elif key in ("ingress", "add", "update", "remove"):
+            require(type(value) is list and 0 < len(value) <= 64)
+            require(all(type(v) is dict for v in value))
         elif key == "confirm":
             require(value is True, "confirmation_required")
         elif key in ("replicas", "limit", "expected_revision"):
@@ -136,6 +140,10 @@ def check(action, args, preflight=False):
             in ({"deployment"}, {"project", "environment", "name"}),
             "bad_target",
         )
+    if action == "set_ingress":
+        require(set(args) & {"add", "update", "remove"}, "empty_change")
+        if "update" in args or "remove" in args:
+            require("expected_revision" in args, "revision_required")
     if action == "change_runtime":
         require(args["intent"] in ("start", "stop", "restart", "scale"))
         require(("replicas" in args) == (args["intent"] == "scale"))

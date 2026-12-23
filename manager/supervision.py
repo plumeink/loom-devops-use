@@ -1,6 +1,5 @@
 """Drive only exact, operator-scheduled releases at a single site."""
 
-import sqlite3
 import zipfile
 
 from manager import iteration as it
@@ -242,7 +241,6 @@ def tick(db):
                 AttributeError,
                 IndexError,
                 RuntimeError,
-                sqlite3.Error,
                 zipfile.BadZipFile,
             ) as error:
                 # Do not retry an attempted change after a lost response.

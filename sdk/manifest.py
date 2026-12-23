@@ -3,6 +3,7 @@
 import hashlib
 from pathlib import Path
 
+from manager.ingress import validate_endpoints
 from sdk.contract import Refusal, digest, fields, label, loads, require, unique
 
 
@@ -93,7 +94,7 @@ def order(units):
 def manifest(root, path, project):
     file = inside(root, path)
     doc = read_document(file)
-    fields(doc, "version project artifacts units", "dependencies maintenance")
+    fields(doc, "version project artifacts units", "dependencies maintenance endpoints")
     require(
         type(doc["version"]) is int
         and doc["version"] == 1
@@ -181,6 +182,7 @@ def manifest(root, path, project):
             require(dep in deps, "unknown_dependency")
         names(unit.get("requires", []))
         names(unit.get("ready", []))
+    validate_endpoints(doc.get("endpoints", {}), units)
     m = doc.get("maintenance", {})
     fields(m, "", "before_update verify on_failure")
     require(m.get("on_failure", "pause") in ("pause", "rollback"))

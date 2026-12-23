@@ -3,14 +3,19 @@
 import hmac
 import os
 import threading
+import time
+from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import psycopg
+
 from executor.jobs import drain
+from manager import routing
 from manager.api import call
 from manager.maintenance import tick
 from manager.supervision import tick as supervise
-from manager.state import Store
+from manager.state import DATABASE_ENV
 from sdk.contract import Refusal, compact, fields, loads, require
 
 
@@ -18,7 +23,9 @@ def get_actor(site, bearer):
     require(bearer.startswith("Bearer "), "denied")
     matched = []
     for principal, grant in site.get("grants", {}).items():
-        token = os.environ.get(grant.get("token_env", ""), "")
+        name = grant.get("token_env", "")
+        require(name.upper() != DATABASE_ENV, "invalid_token_env")
+        token = os.environ.get(name, "")
         if len(token) >= 24 and hmac.compare_digest(
             token.encode(), bearer[7:].encode()
         ):
@@ -50,10 +57,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_result(404, {})
 
     def do_POST(self):
-        db = Store(self.server.directory)
         try:
             require(self.path == "/v1/call", "unknown_endpoint")
-            actor = get_actor(db.site(), self.headers.get("Authorization", ""))
             n = int(self.headers.get("Content-Length", "0"))
             require(
                 0 < n <= 262144
@@ -61,7 +66,16 @@ class Handler(BaseHTTPRequestHandler):
             )
             req = loads(self.rfile.read(n))
             fields(req, "action input", "request_id")
-            result = call(db, actor, req["action"], req["input"], req.get("request_id"))
+            if not self.server.connections.acquire(blocking=False):
+                return self.send_result(503, dict(error="manager_busy"))
+            try:
+                with closing(self.server.reopen()) as db:
+                    actor = get_actor(db.site(), self.headers.get("Authorization", ""))
+                    result = call(
+                        db, actor, req["action"], req["input"], req.get("request_id")
+                    )
+            finally:
+                self.server.connections.release()
             self.server.signal.set()
             self.send_result(200, result)
         except Refusal as e:
@@ -70,13 +84,14 @@ class Handler(BaseHTTPRequestHandler):
             )
         except (OSError, TypeError, ValueError, KeyError, RecursionError):
             self.send_result(400, dict(error="invalid_request_or_config"))
-        finally:
-            db.db.close()
+        except psycopg.Error:
+            self.send_result(503, dict(error="database_unavailable"))
 
 
 def server_at(db, port):
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    server.directory = db.path
+    server.reopen = db.reopen
+    server.connections = threading.BoundedSemaphore(4)
     server.signal = threading.Event()
     return server
 
@@ -84,19 +99,44 @@ def server_at(db, port):
 def serve(db, port):
     server = server_at(db, port)
 
+    # Keep one session for the worker. Web requests use at most four others.
+    db.close()
+
     def background():
-        worker = Store(db.path)
         while True:
             try:
-                drain(worker)
-                tick(worker)
-                supervise(worker)
-            except Refusal as e:
-                if e.code != "executor_busy":
-                    raise
-            server.signal.wait(2)
-            server.signal.clear()
+                with closing(server.reopen()) as worker:
+                    while True:
+                        try:
+                            drain(worker)
+                            tick(worker)
+                            supervise(worker)
+                        except Refusal as e:
+                            if e.code != "executor_busy":
+                                raise
+                        server.signal.wait(2)
+                        server.signal.clear()
+            except psycopg.Error:
+                # A lost connection also lost its execution lock. Resume only
+                # from the committed journal on a fresh, verified connection.
+                print("DevOps database unavailable, reconnecting", flush=True)
+                server.signal.wait(3)
+                server.signal.clear()
 
     threading.Thread(target=background, daemon=True).start()
     print("DevOps listening on 127.0.0.1", server.server_port, flush=True)
+
+    def public_probes():
+        while True:
+            try:
+                with closing(server.reopen()) as observer:
+                    routing.reconcile(observer)
+            except (psycopg.Error, Refusal, ValueError, KeyError, TypeError, OSError):
+                print("Public ingress observation unavailable, retrying", flush=True)
+            time.sleep(5)
+
+    if db.site().get("network"):
+        threading.Thread(
+            target=public_probes, daemon=True, name="ingress-observer"
+        ).start()
     server.serve_forever()

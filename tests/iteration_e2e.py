@@ -1,7 +1,7 @@
 """Fresh Registry, OIS, OIC and optionally RA. Run generated or pinned reviewed test code."""
 
 import argparse
-from contextlib import ExitStack, redirect_stdout
+from contextlib import ExitStack, closing, redirect_stdout
 from io import StringIO
 import json
 import os
@@ -74,10 +74,13 @@ def propose(folder, version, *, regression=None):
 
 
 def run(root, stack, bins, app, consumer=None, local_ra=False, supervised=False):
+    db = Store(root / "manager")
+    stack.callback(db.close)
+    # The RA harness and One app launch their own children from this environment.
+    database = os.environ.pop("LOOM_DEVOPS_DATABASE_URL")
+    stack.callback(os.environ.__setitem__, "LOOM_DEVOPS_DATABASE_URL", database)
     import one_app
 
-    db = Store(root / "manager")
-    stack.callback(db.db.close)
     projects = root / "projects"
     projects.mkdir()
     one_app.PROJECT = projects
@@ -386,9 +389,12 @@ def run(root, stack, bins, app, consumer=None, local_ra=False, supervised=False)
         if os.name == "nt":
             # Exercise the actual resident manager on Windows. The isolated
             # Linux test reopens a new DB connection for every pass instead.
+            manager_env = {**clean, **env, "LOOM_DEVOPS_DATABASE_URL": database}
+            if "PYTHONPATH" in os.environ:
+                manager_env["PYTHONPATH"] = os.environ["PYTHONPATH"]
             service = subprocess.Popen(
                 [sys.executable, "-B", ROOT / "devops.py", "--state", db.path, "serve", "--port", "0"],
-                env={**clean, **env}, cwd=root, stdin=subprocess.DEVNULL,
+                env=manager_env, cwd=root, stdin=subprocess.DEVNULL,
             )
             stack.callback(service.wait, timeout=8)
             stack.callback(service.terminate)
@@ -398,11 +404,8 @@ def run(root, stack, bins, app, consumer=None, local_ra=False, supervised=False)
                 if service:
                     assert service.poll() is None
                 else:
-                    worker = Store(db.path)
-                    try:
+                    with closing(db.reopen()) as worker:
                         tick(worker)
-                    finally:
-                        worker.db.close()
                 status = db.get("iteration", f"music/r{version}")
                 watch = status["watch"]
                 assert watch["phase"] != "paused", watch.get("reason")

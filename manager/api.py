@@ -1,5 +1,6 @@
 """One submission path for the CLI, the management UI and OI."""
 
+from manager import routing, ingress
 from manager.plan import active, preview, recheck
 from manager.state import Grant, now, page, public
 from sdk.contract import CHANGES, Refusal, check, digest, new, require
@@ -34,7 +35,7 @@ def accept(db, site, grant, action, args, request):
     if action == "healthcheck":
         dep = db.get("deployment", args["deployment"])
         grant.check(action, dep)
-        require(dep["state"] != "removed", "not_found")
+        require(dep["state"] == "running", "not_running")
         if "incident" in args:
             require(
                 db.get("incident", args["incident"])["deployment"] == dep["deployment"],
@@ -64,12 +65,14 @@ def accept(db, site, grant, action, args, request):
     if action != "healthcheck":
         require(plan["expires_at"] >= now(), "plan_expired")
         recheck(db, site, grant, plan)
-    for prior in db.all("operation").values():
-        if prior["status"] in ("succeeded", "failed"):
-            continue
-        if prior["project"] == plan["project"] or (
-            prior.get("environment")
-            and prior.get("environment") == plan.get("environment")
+    for prior in db.pending().values():
+        if (
+            (prior.get("network_change") and "network" in plan["bound"])
+            or prior["project"] == plan["project"]
+            or (
+                prior.get("environment")
+                and prior.get("environment") == plan.get("environment")
+            )
         ):
             require(
                 False, "outcome_unknown" if prior["status"] == "unknown" else "busy"
@@ -78,6 +81,7 @@ def accept(db, site, grant, action, args, request):
     plan.update(operation_id=key, site_hash=digest(site))
     op = dict(
         status="queued",
+        network_change="network" in plan["bound"],
         created=now(),
         steps=[],
         **{
@@ -132,7 +136,25 @@ def discover(db, site, grant, args):
                 if k in args
             ):
                 continue
-            if not q or q in str(item).casefold():
+            hosts = set()
+            if (
+                kind == "deployment"
+                and data.get("ingress")
+                and data.get("state") != "removed"
+            ):
+                hosts = {r["domain"] for r in data["ingress"] if not r.get("deny")}
+                routes = routing.paths(site, data)
+                item.update(
+                    domains=sorted(hosts),
+                    ingress_status=data.get("ingress_status"),
+                    edges=sorted({e for r in routes for e in r["edges"]}),
+                    tunnels=sorted({t for r in routes for t in r["tunnels"]}),
+                )
+            if (
+                not q
+                or q in str(item).casefold()
+                or any(ingress.matches(h, q.rstrip(".")) for h in hosts)
+            ):
                 rows.append(dict(item, kind=kind))
     return page(rows, grant.actor, args)
 
@@ -175,6 +197,21 @@ def query(db, site, grant, action, args):
             steps=len(op["steps"]),
             duration_ms=op.get("finished", now()) - op["created"],
             recovery=op.get("recovery"),
+            **{
+                k: op[k]
+                for k in ("public_checks", "ingress_error", "ingress_status", "ingress")
+                if k in op
+            },
+            **(
+                {
+                    "current": routing.paths(
+                        site, visible(grant, db.get("deployment", op["deployment"]))
+                    )
+                }
+                if op.get("deployment")
+                and db.get("deployment", op["deployment"], False)
+                else {}
+            ),
         )
     if action == "check_updates":
         dep = db.get("deployment", args["deployment"])
@@ -217,6 +254,11 @@ def query(db, site, grant, action, args):
         require(env, "not_found")
         return dict(
             environment=key,
+            **(
+                {"network": routing.catalog(site, key, grant)}
+                if env.get("ingress")
+                else {}
+            ),
             **{
                 k: env[k]
                 for k in ("offline", "capabilities", "available", "observed_at")
@@ -224,7 +266,22 @@ def query(db, site, grant, action, args):
             },
         )
     answer = visible(grant, db.get(kind, key))
+    if kind == "project":
+        answer["endpoints"] = sorted(
+            {
+                name
+                for envname, env in site["environments"].items()
+                if grant.has("environments", envname)
+                for name in env.get("ingress", {})
+                .get("projects", {})
+                .get(key, {})
+                .get("endpoints", [])
+                if grant.has("endpoints", name)
+            }
+        )
     if kind == "deployment":
+        if answer.get("ingress"):
+            answer["routes"] = routing.paths(site, answer)
         answer.pop("versions", None)
         answer["maintenance"] = db.get("monitor", key, False)
         answer["maintenance_error"] = db.get("monitor_error", key, False)
@@ -236,11 +293,7 @@ def query(db, site, grant, action, args):
         ]
         answer["stale"] = now() - answer["observed_at"] > 60000
     answer["pending"] = [
-        oid
-        for oid, v in db.all("operation").items()
-        if v.get(kind) == key
-        and grant.sees(v)
-        and v["status"] not in ("succeeded", "failed")
+        oid for oid, v in db.pending().items() if v.get(kind) == key and grant.sees(v)
     ]
     return answer
 

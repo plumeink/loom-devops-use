@@ -1,10 +1,30 @@
 # 安装和运行
 
-站点运行 Python 3.9 及以上。JSON 清单只用标准库。采用 YAML 文本的清单额外需要 PyYAML 6。容器任务需要已授权的 Docker 和 Compose v2。部署源、执行目录、管理口令、用户数据与安装包分别保管。
+站点管理器使用 Python 3.10 及以上、psycopg 3 和 PostgreSQL（已验证 17.12）。采用 YAML 文本的清单额外需要 PyYAML 6。容器任务需要已授权的 Docker 和 Compose v2。部署源、执行目录、管理口令、用户数据与安装包分别保管。
+
+[站点网络接入](network-providers.md)说明域名、反向代理、负载均衡和离线 FRPS 如何配合。未配置入口时仍可独立发布。参见 [Polaris-B 公网验收记录](polaris-b-verification.md)。
 
 ## 取包
 
 在构建机运行 `python -B release.py dist/v1`，得到 `manager.zip`、`loom-devops.zip` 和 `SHA256SUMS`。先从信任的交付通道核验摘要。管理器解压到自己的程序目录，单独的 OIC 取得第二个包。应用包只带三份文件，不带站点配置、密钥、Docker 接口或执行器。无需 Agent 也能管理站点。
+
+## 准备管理库
+
+在管理器的 Python 虚拟环境中执行 `python3 -m pip install -r requirements.txt`。只运行 OIApp 的设备无需连接数据库。可复用现有 PostgreSQL 实例。由数据库管理员在 psql 中确认名称未占用后创建专用角色和库。
+
+```sql
+CREATE ROLE loom_devops LOGIN CONNECTION LIMIT 8;
+\password loom_devops
+CREATE DATABASE loom_devops OWNER loom_devops ENCODING 'UTF8' TEMPLATE template0;
+REVOKE CONNECT ON DATABASE loom_devops FROM PUBLIC;
+GRANT CONNECT ON DATABASE loom_devops TO loom_devops;
+```
+
+通过站点的机密配置为管理器、本机 CLI 和 Kit 交接进程注入 `LOOM_DEVOPS_DATABASE_URL`，指向上述库的可写主节点。连接串形如 `postgresql://loom_devops@db-host:5432/loom_devops`，密码可由该账户的 libpq 密码文件提供。使用直连或会话池，执行锁要求同一数据库会话。不要把连接串写进部署源、site.json、OIApp 或工作区。
+
+一个 `serve` 进程使用一个后台连接和至多四个并发 HTTP 连接，余下三个名额可供 CLI 和运维使用。若维护会停掉同一 PostgreSQL 实例，需提前把管理库放到独立实例，或停用管理器走独立离线恢复流程。同一实例分库无法隔离停库。
+
+### 新站点
 
 ```sh
 python3 -B devops.py --state /srv/ops/state init
@@ -13,7 +33,20 @@ python3 -B devops.py --state /srv/ops/state call discover '{}'
 python3 -B devops.py --state /srv/ops/state serve --port 8850
 ```
 
-首次运行 `init` 仅创建空的 site.json。仅站点维护者可写该目录。本机 CLI 以站点管理员执行。在目标机回环地址 127.0.0.1:8850 使用 Web 或经专用隧道访问。服务在后台受理作业和探针。由站点的进程管理器拉起 `serve` 并监测进程退出。没有常驻服务时，本地执行用 `call ACTION 'JSON' --wait` 或在受理后运行 `drain`。不应将管理口令或服务端口开放给通用工作区。
+`init` 创建 `loom_devops` 模式和表，在管理库登记站点，将其标识写入 `site.id` 并创建初始 `site.json`。仅站点维护者可写该目录。本机 CLI 以站点管理员执行。在目标机回环地址 127.0.0.1:8850 使用 Web 或经专用隧道访问。服务在后台受理作业和探针。由站点的进程管理器拉起 `serve` 并监测进程退出。没有常驻服务时，本地执行用 `call ACTION 'JSON' --wait` 或在受理后运行 `drain`。不应将管理口令或服务端口开放给通用工作区。
+
+### 从 SQLite 站点迁移
+
+停止原管理器和所有 CLI 写入，备份完整站点目录，核对未完成的操作。保留原 `site.json` 和 `manager.sqlite`，配置好新库后直接导入，跳过 `init`。
+
+```sh
+python3 -B devops.py --state /srv/ops/state import-sqlite
+python3 -B devops.py --state /srv/ops/state call discover '{}'
+```
+
+导入器只读打开旧库，检查完整性，按原顺序在一个事务中写入全部记录。提交后才发布 `site.id`。已绑定站点拒绝重复导入。核对输出条数、项目、最近发布和待处理操作，再启动 `serve`。切换后所有新写入仅保存在 PostgreSQL。切换前可恢复原目录和程序，切换后需先对账，直接启用旧库会丢失新增记录。
+
+备份时暂停管理器和本机写入，配套保存管理库的一致性备份、站点目录和受管应用数据。恢复时核对 `site.id` 和部署现场，禁止用 `init` 替代丢失的标识。暂时不可用时管理 API 返回 503，恢复后按原请求号查询已提交操作，外部结果未知时先核对现场。
 
 ## 登记一个固定版本
 
@@ -78,13 +111,13 @@ ops get_operation '{"plan_ref":"REPLACE_B"}'
 ## 组合、维护与限制
 
 - [One 集群工具](https://github.com/wyw-ai/loom-oi-server-kit/tree/main/deploy/one-cluster) 负责引导、锁定、入口和业务验收。初次接管检查 6 个实际副本和发布清单。普通滚动只切换声明内的服务。对单写实例的替换另走 Kit 停写、加密备份、重启、健康复核和 `import_maintenance`。该交接注销跨检查点的普通回滚，旧数据要走离线恢复。
-- 单机互斥依赖管理目录的文件锁。不要把同一目录当多机选主。源与站点配置必须由维护者保护。原生程序、专用沙盒、外部备份和构建可由受信任的站点适配器实现。依赖匹配和配额检查已实现，通用桌面供应、跨机租约和所有上游自动升级尚未验收。
+- 同站点使用 PostgreSQL 执行锁和本机目录锁，数据库断开时本地锁仍保护正在运行的操作。跨主机接管需另行核对现场。源与站点配置必须由维护者保护。原生程序、专用沙盒、外部备份和构建可由受信任的站点适配器实现。依赖匹配和配额检查已实现，通用桌面供应、跨机租约和所有上游自动升级尚未验收。
 - `set_policy` 配合 slot 中的 `monitor` 执行周期检查。监测身份单独授权，连续失败达到阈值、策略允许且有健康前版时才能自动回退。窗口为 UTC 小时。维护作业同样保留受理与执行记录。只允许清理预检列出且已失去引用的受管制品。
-- 用 `python -B -m unittest discover -s tests` 验证计划、审批、恢复、依赖、包和交接边界。用 `python -B tests/oi_e2e.py` 验证五组 Service，`LOOM_OI_BIN` 指向 OIS/OIC 二进制目录。Linux 的 `tests/rolling_linux.py` 在独立的 Compose 项目模拟第二副本故障。包联测仅在无外网、非特权、一次性 Linux 容器运行。不要对在线站点执行故障注入。
+- 将 `LOOM_DEVOPS_DATABASE_URL` 指向一次性测试库，临时目录清理后测试记录仍留在库中。用 `python -B -m unittest discover -s tests` 验证计划、审批、恢复、依赖、包和交接边界。用 `python -B tests/oi_e2e.py` 验证五组 Service，`LOOM_OI_BIN` 指向 OIS/OIC 二进制目录。Linux 的 `tests/rolling_linux.py` 在独立的 Compose 项目模拟第二副本故障。包联测仅在无外网、非特权、一次性 Linux 容器运行。不要对在线站点执行故障注入。
 
 ### 验收 One 开发的两个应用版本
 
-在隔离 Linux 机器预装初装锁里的镜像并审核两个包的实现。以下命令只使用本机 Docker，测试目录和 RA 测试夹具须可供容器内普通用户读取。提供 `rhythm-use` 的首版和增加总时长的第二版，分别核准 ZIP 的 SHA-256。测试入口只挂载选定的测试代码和两个包，不挂载实际站点。
+在隔离 Linux 机器预装初装锁里的镜像并审核两个包的实现。若运行镜像未带 psycopg，在相同 Linux 架构和 Python 版本的构建环境执行 `python3 -m pip download --only-binary=:all: -r requirements.txt -d /path/to/wheels`，给下方命令追加 `--wheelhouse /path/to/wheels`。容器内使用 pip 离线安装。以下命令只使用本机 Docker，测试目录和 RA 测试夹具须可供容器内普通用户读取。提供 `rhythm-use` 的首版和增加总时长的第二版，分别核准 ZIP 的 SHA-256。测试入口只挂载选定的测试代码和两个包，不挂载实际站点。
 
 ~~~sh
 python3 -B tests/run_iteration.py --lock "$DELIVERY/release.lock.json" \

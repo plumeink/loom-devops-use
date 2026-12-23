@@ -59,7 +59,7 @@ class Supervision(unittest.TestCase):
         try:
             return supervision.tick(process)
         finally:
-            process.db.close()
+            process.close()
 
     def test_manual_approval_is_not_a_schedule(self):
         row = self.cmd("review")

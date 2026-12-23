@@ -7,6 +7,8 @@ from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
+import psycopg
+
 from executor.jobs import drain
 from manager.api import call
 from manager.maintenance import tick
@@ -15,7 +17,8 @@ from sdk.contract import SERVICE, Refusal, check, compact
 from sdk.manifest import bindings, manifest, snapshot
 
 BUILDER = """
-import json,sys,hashlib,pathlib
+import json,sys,hashlib,pathlib,os
+assert "LOOM_DEVOPS_DATABASE_URL" not in os.environ
 payload=json.load(sys.stdin)
 path=pathlib.Path(sys.argv[1])
 if payload['action']=='build':
@@ -40,7 +43,7 @@ class Trial(unittest.TestCase):
         root = Path(temp.name)
         self.root = root
         self.db = Store(root / "state")
-        self.addCleanup(self.db.db.close)
+        self.addCleanup(self.db.close)
         self.doc = dict(
             version=1,
             project="demo",
@@ -213,11 +216,33 @@ class Trial(unittest.TestCase):
         with patch("providers.runtime.action", crash):
             with self.assertRaises(KeyboardInterrupt):
                 drain(self.db)
-        with closing(Store(self.db.path).db):
-            drain(self.db)
+        with closing(self.db.reopen()) as restarted:
+            drain(restarted)
         final = self.ask("publish", args)
         self.assertEqual(final["operation_id"], job["operation_id"])
         self.assertEqual((final["status"], final["recovery"]), ("failed", "restored"))
+        self.assertEqual(self.ask("status", dict(target=self.target))["version"], "one")
+
+    def test_checkpoint_error_defers_recovery_until_reconnect(self):
+        self.start()
+        args = self.plan("publish", revision="two", **self.target)
+        job = self.ask("publish", args)
+        put = self.db.put
+
+        def interrupt(kind, key, value):
+            if kind == "operation" and value["steps"][-1]["step"] == "healthy":
+                raise psycopg.OperationalError("interrupted checkpoint")
+            put(kind, key, value)
+
+        with patch.object(self.db, "put", interrupt):
+            with self.assertRaises(psycopg.OperationalError):
+                drain(self.db)
+        with closing(self.db.reopen()) as restarted:
+            row = restarted.get("operation", job["operation_id"])
+            self.assertEqual(row["status"], "running")
+            self.assertEqual(row["steps"][-1]["step"], "switching")
+            drain(restarted)
+        self.assertEqual(self.ask("publish", args)["recovery"], "restored")
         self.assertEqual(self.ask("status", dict(target=self.target))["version"], "one")
 
     def test_probe_idempotence(self):
@@ -305,7 +330,7 @@ class Trial(unittest.TestCase):
             )
 
     def test_contract(self):
-        self.assertEqual(len(SERVICE), 20)
+        self.assertEqual(len(SERVICE), 21)
         for bad in (
             dict(deployment="x", revision="two", name="another"),
             dict(revision="two"),

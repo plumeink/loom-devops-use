@@ -63,11 +63,12 @@ class Portal(unittest.TestCase):
             except Exception as exc:
                 errors.append(exc)
             finally:
-                worker.db.close()
+                worker.close()
 
         listener = threading.Thread(target=server.serve_forever, daemon=True)
         runner = threading.Thread(target=executor, daemon=True)
         env = dict(os.environ)
+        env.pop("LOOM_DEVOPS_DATABASE_URL", None)
         config = {
             "origin": "http://127.0.0.1:" + str(server.server_port),
             "credentials": credentials,

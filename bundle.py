@@ -17,7 +17,7 @@ def import_maintenance(db, folder, expect, project, current, changed):
     A rollback across this checkpoint requires the original offline restore procedure.
     """
     require(
-        db.db.in_transaction
+        db.in_transaction
         and current
         and changed
         and len(set(changed)) == len(changed),
@@ -96,12 +96,7 @@ def import_bundle(db, folder, expect, project, adopt, maintenance=None):
         if cfg.exists()
         else dict(version=1, sources={}, environments={}, grants={})
     )
-    pending = [
-        v
-        for v in db.all("operation").values()
-        if v["status"] not in ("succeeded", "failed")
-    ]
-    require(not pending, "pending_operations")
+    require(not db.pending(), "pending_operations")
     old = db.get("deployment", ref, False)
     if old:
         require(
@@ -246,12 +241,14 @@ if __name__ == "__main__":
         help="Record the current healthy release without restarting",
     )
     params = parser.parse_args()
-    store = Store(params.state)
-    with store.leader(), store.atomic():
-        print(
-            compact(
-                import_bundle(
-                    store, params.bundle, params.expect, params.project, params.adopt
-                )
+    from contextlib import closing
+    import psycopg
+
+    try:
+        with closing(Store(params.state)) as store, store.leader(), store.atomic():
+            result = import_bundle(
+                store, params.bundle, params.expect, params.project, params.adopt
             )
-        )
+        print(compact(result))
+    except psycopg.Error:
+        raise SystemExit("database_unavailable") from None

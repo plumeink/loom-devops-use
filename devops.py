@@ -6,6 +6,8 @@ import os
 import sys
 from pathlib import Path
 
+import psycopg
+
 from executor.jobs import drain, recover
 from manager.api import call
 from manager.state import Store
@@ -22,6 +24,8 @@ def main():
         "command",
         choices=[
             "init",
+            "init-gateway",
+            "import-sqlite",
             "pin",
             "call",
             "serve",
@@ -40,7 +44,21 @@ def main():
     if o.command == "pin":
         print(snapshot(Path(o.args[0]).resolve()))
         return
-    db = Store(o.state if o.state is not None else Path.home() / ".loom-devops")
+    state = o.state if o.state is not None else Path.home() / ".loom-devops"
+    if o.command == "import-sqlite":
+        from manager.import_sqlite import import_journal
+
+        require(not o.args, "unexpected_arguments")
+        print(compact(import_journal(state)))
+        return
+    db = Store(state)
+    try:
+        run(db, o)
+    finally:
+        db.close()
+
+
+def run(db, o):
     if o.command == "supervise":
         from manager.supervision import tick
 
@@ -69,6 +87,34 @@ def main():
             json.dump(
                 dict(version=1, sources={}, environments={}, grants={}), f, indent=2
             )
+        return
+    if o.command == "init-gateway":
+        from providers import gateway
+
+        require(not o.args, "unexpected_arguments")
+        cfg = db.site()["network"]["gateway"]
+        directory = Path(cfg["directory"])
+        require(
+            directory.is_absolute() and not directory.is_symlink(),
+            "invalid_gateway_directory",
+        )
+        with db.leader(), db.atomic():
+            require(
+                not db.pending()
+                and not db.get("gateway", "site", False)
+                and not any(d.get("ingress") for d in db.all("deployment").values()),
+                "gateway_already_managed",
+            )
+            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+            config = directory / "nginx.conf"
+            require(
+                not config.exists() and not config.is_symlink(),
+                "gateway_already_exists",
+            )
+            content = gateway.render([], cfg).encode()
+            with config.open("xb") as output:
+                output.write(content)
+            print(compact({"configured": True, "digest": gateway.current_hash(cfg)}))
         return
     if o.command == "serve":
         from web.server import serve
@@ -131,6 +177,9 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except psycopg.Error:
+        print(compact(dict(error="database_unavailable")))
+        sys.exit(1)
     except Refusal as e:
         print(compact(dict(error=e.code, **e.details)))
         sys.exit(1)

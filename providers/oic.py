@@ -48,6 +48,7 @@ def approved(conf, package, digest):
 
 def request_json(conf, path, body=None, method=None):
     valid_origin(conf["url"])
+    require(conf["token_env"].upper() != "LOOM_DEVOPS_DATABASE_URL", "invalid_token_env")
     key = os.environ.get(conf["token_env"])
     require(key, "management_not_connected")
     headers = {"Content-Type": "application/json", "Authorization": "Bearer " + key}

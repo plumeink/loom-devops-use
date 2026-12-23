@@ -22,7 +22,7 @@ class Iteration(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
         self.db = Store(root / "manager")
-        self.addCleanup(self.db.db.close)
+        self.addCleanup(self.db.close)
         self.work = root / "projects"
         self.work.mkdir()
         url = "http://127.0.0.1:12345"

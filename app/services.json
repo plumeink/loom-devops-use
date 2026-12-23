@@ -15,6 +15,7 @@
   ],
   "devops-runtime": [
     "change_runtime",
+    "set_ingress",
     "undeploy"
   ],
   "devops-maintenance": [

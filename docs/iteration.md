@@ -1,6 +1,6 @@
 # 从 One 的开发项目提交一个可回退的 OIApp
 
-`devops.py iteration` 是站点维护者的本机入口，与通用管理器共用站点锁和 SQLite。仅处理只含 app.yaml 与 worker.py 的标准库 Python OIApp。试跑样例必须是**可重复、无外部副作用、可对项目成员公开输入**的操作。项目卷是申请来源，其写入者可提交草案，不能证明是哪位成员写的。每个权限域使用独立项目卷和发布配置。管理器、目标机管理口令、Registry 发布权和 RA 管理口令都留在项目环境之外。
+`devops.py iteration` 是站点维护者的本机入口，与通用管理器共用站点锁和 [PostgreSQL 管理库](running.md)。仅处理只含 app.yaml 与 worker.py 的标准库 Python OIApp。试跑样例必须是**可重复、无外部副作用、可对项目成员公开输入**的操作。项目卷是申请来源，其写入者可提交草案，不能证明是哪位成员写的。每个权限域使用独立项目卷和发布配置。管理器、目标机管理口令、Registry 发布权和 RA 管理口令都留在项目环境之外。
 
 ## 一次性接入
 
@@ -164,7 +164,7 @@ python3 -B tests/run_iteration.py --supervised --lock "$DELIVERY/release.lock.js
 
 ## 隔离复测
 
-已有 Kit 锁与本机镜像、RA 夹具、One 的 one_app.py 和已构建的 Linux Registry 目录时，在 DevOps 仓根运行下面的命令。测试自己生成三版无外发程序，不会读取站点状态。真实 OIS、Registry、OIC、RA、Core、Redis、PostgreSQL 参与，模型和人工作出审批决定的部分为测试输入。
+已有 Kit 锁与本机镜像、RA 夹具、One 的 one_app.py 和已构建的 Linux Registry 目录时，在 DevOps 仓根运行下面的命令。若隔离镜像缺少 psycopg，按[运行说明](running.md)准备离线依赖并附加 `--wheelhouse` 参数。测试自己生成三版无外发程序，不会读取站点状态。真实 OIS、Registry、OIC、RA、Core、Redis、PostgreSQL 参与，模型和人工作出审批决定的部分为测试输入。
 
 ```sh
 python3 -B tests/run_iteration.py --lock "$LOCK" --harness "$HARNESS" \

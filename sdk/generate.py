@@ -6,8 +6,8 @@ from pathlib import Path
 from sdk.contract import CALLS, CHANGES, GROUPS
 
 HELP = {
-    "discover": "查找有权使用的项目、环境和部署",
-    "status": "按 target 查看健康、实际版本和最近观测时间",
+    "discover": "查找有权使用的项目、环境和部署，可按域名、节点或线路反查",
+    "status": "按 target 查看端点、环境网络或部署状态，只有 routes 中通过验证的 URL 才能报告公网已通",
     "history": "按 target 查看操作、制品、备份或故障",
     "get_operation": "按 operation_id 或 plan_ref 查原操作，断线后先查再决定",
     "diagnose": "按部署或操作查看检查点、耗时与错误",
@@ -15,10 +15,11 @@ HELP = {
     "check_updates": "查看候选版本，不安装",
     "healthcheck": "核验在运行的副本，返回操作号",
     "build": "构建不可变候选版本",
-    "publish": "构建并发布。部署目标选 deployment 或 project+environment+name",
-    "deploy": "安装已有版本。部署目标选 deployment 或 project+environment+name",
+    "publish": "构建并发布。部署目标选 deployment 或 project+environment+name。需要公网时可附 ingress 域名列表",
+    "deploy": "安装已有版本。部署目标选 deployment 或 project+environment+name。可附 ingress 域名列表",
     "rollback": "退回本部署已验证版本，保留数据",
     "change_runtime": "选择 start、stop、restart 或 scale，扩容须给 replicas",
+    "set_ingress": '仅改服务入口。给已部署端点加域名用 add:[{"domain":"music.example.com"}]。update/remove 按 ingress_id 并提供 status 的 ingress_revision 作为 expected_revision',
     "undeploy": "下线并保留持久数据",
     "backup": "对停写数据生成经核验的恢复点",
     "prune": "仅清理预检列出的不再引用的制品",
@@ -36,6 +37,8 @@ def generate():
     for action, (required, optional) in CALLS.items():
         helptext = HELP[action]
         if action in CHANGES:
+            if action in ("deploy", "publish"):
+                helptext += '。可选 ingress:[{"domain":"music.example.com"}]，按站点策略开放服务'
             req, opt = CHANGES[action]
             helptext += "。先调 preflight，action=" + action + "，input 必填 " + req
             if opt:

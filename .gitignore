@@ -6,4 +6,6 @@ __pycache__/
 dist/
 state/
 site.json
+site.id
+executor.lock
 .env

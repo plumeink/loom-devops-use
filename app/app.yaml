@@ -14,7 +14,7 @@
   },
   "actions": {
     "discover": {
-      "description": "查找有权使用的项目、环境和部署",
+      "description": "查找有权使用的项目、环境和部署，可按域名、节点或线路反查",
       "input_schema": {
         "type": "object",
         "required": [],
@@ -49,7 +49,7 @@
       }
     },
     "status": {
-      "description": "按 target 查看健康、实际版本和最近观测时间",
+      "description": "按 target 查看端点、环境网络或部署状态，只有 routes 中通过验证的 URL 才能报告公网已通",
       "input_schema": {
         "type": "object",
         "required": [
@@ -272,7 +272,7 @@
       }
     },
     "publish": {
-      "description": "构建并发布。部署目标选 deployment 或 project+environment+name。先调 preflight，action=publish，input 必填 revision，其他字段 deployment project environment name bindings。核准后仅提交 plan_ref 和 confirm=true。",
+      "description": "构建并发布。部署目标选 deployment 或 project+environment+name。需要公网时可附 ingress 域名列表。可选 ingress:[{\"domain\":\"music.example.com\"}]，按站点策略开放服务。先调 preflight，action=publish，input 必填 revision，其他字段 deployment project environment name bindings ingress。核准后仅提交 plan_ref 和 confirm=true。",
       "input_schema": {
         "type": "object",
         "required": [
@@ -293,7 +293,7 @@
       }
     },
     "deploy": {
-      "description": "安装已有版本。部署目标选 deployment 或 project+environment+name。先调 preflight，action=deploy，input 必填 release_id，其他字段 deployment project environment name bindings。核准后仅提交 plan_ref 和 confirm=true。",
+      "description": "安装已有版本。部署目标选 deployment 或 project+environment+name。可附 ingress 域名列表。可选 ingress:[{\"domain\":\"music.example.com\"}]，按站点策略开放服务。先调 preflight，action=deploy，input 必填 release_id，其他字段 deployment project environment name bindings ingress。核准后仅提交 plan_ref 和 confirm=true。",
       "input_schema": {
         "type": "object",
         "required": [
@@ -336,6 +336,27 @@
     },
     "change_runtime": {
       "description": "选择 start、stop、restart 或 scale，扩容须给 replicas。先调 preflight，action=change_runtime，input 必填 deployment intent，其他字段 replicas。核准后仅提交 plan_ref 和 confirm=true。",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "plan_ref",
+          "confirm"
+        ],
+        "properties": {
+          "plan_ref": {
+            "type": "string",
+            "minLength": 1
+          },
+          "confirm": {
+            "type": "boolean",
+            "const": true
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "set_ingress": {
+      "description": "仅改服务入口。给已部署端点加域名用 add:[{\"domain\":\"music.example.com\"}]。update/remove 按 ingress_id 并提供 status 的 ingress_revision 作为 expected_revision。先调 preflight，action=set_ingress，input 必填 deployment，其他字段 expected_revision add update remove。核准后仅提交 plan_ref 和 confirm=true。",
       "input_schema": {
         "type": "object",
         "required": [

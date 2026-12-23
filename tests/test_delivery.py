@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -24,6 +25,8 @@ class Delivery(unittest.TestCase):
             )
             with ZipFile(base / "out" / "manager.zip") as z:
                 self.assertNotIn("site.json", z.namelist())
+                self.assertIn("manager/import_sqlite.py", z.namelist())
+                self.assertIn(b"psycopg[binary]==", z.read("requirements.txt"))
                 z.extractall(base / "package")
             subprocess.run(
                 [
@@ -51,6 +54,7 @@ class Delivery(unittest.TestCase):
                 cwd=base / "package",
             )
             self.assertEqual(json.loads(result), {"items": []})
+            self.assertFalse((base / "state" / "manager.sqlite").exists())
             self.assertEqual(
                 json.loads(subprocess.check_output(
                     [sys.executable, "-B", "devops.py", "--state", str(base / "state"), "supervise"],
@@ -61,8 +65,18 @@ class Delivery(unittest.TestCase):
                 self.assertEqual(
                     set(z.namelist()), {"app.yaml", "worker.py", "services.json"}
                 )
-                self.assertEqual(len(json.loads(z.read("app.yaml"))["actions"]), 20)
+                self.assertEqual(len(json.loads(z.read("app.yaml"))["actions"]), 21)
                 self.assertEqual(len(json.loads(z.read("services.json"))), 5)
+                z.extractall(base / "app")
+            # The OIApp remains usable with only the Python standard library.
+            ready = subprocess.check_output(
+                [sys.executable, "-I", "-S", "-B", "worker.py"],
+                input=b'{"type":"start","protocol":1,"config":{}}\n',
+                cwd=base / "app",
+                env={k: v for k, v in os.environ.items() if k != "LOOM_DEVOPS_DATABASE_URL"},
+                timeout=10,
+            )
+            self.assertEqual(len(json.loads(ready)["handlers"]), 21)
 
     def test_offline_epoch(self):
         old = {

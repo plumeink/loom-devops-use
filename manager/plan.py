@@ -1,5 +1,6 @@
 """Build the same immutable proposal for preview, acceptance and the first executor step."""
 
+from manager import routing
 from manager.state import now
 from providers.runtime import config_for, resolve, root_for
 from sdk.contract import Refusal, digest, new, require
@@ -18,9 +19,8 @@ def obsolete(db, dep):
         refs.update((d.get("release_id"), d.get("previous")))
     for b in db.all("backup").values():
         refs.add(b["release_id"])
-    for op in db.all("operation").values():
-        if op["status"] not in ("failed", "succeeded"):
-            refs.add(op.get("release_id"))
+    for op in db.pending().values():
+        refs.add(op.get("release_id"))
     return [
         k
         for k, v in db.all("release").items()
@@ -225,7 +225,12 @@ def proposal(db, site, grant, action, args):
                         0 < args["replicas"] <= slot.get("max_replicas", 0)
                         and slot.get("units")
                         and all(
-                            v["provider"] == "native" for v in slot["units"].values()
+                            v["provider"] == "native"
+                            or (
+                                v["provider"] == "docker"
+                                and len(v.get("members", [])) >= args["replicas"]
+                            )
+                            for v in slot["units"].values()
                         ),
                         "scale_unsupported",
                     )
@@ -263,8 +268,41 @@ def proposal(db, site, grant, action, args):
             if action == "prune":
                 effect["candidates"] = obsolete(db, dep)
                 effect["no_change"] = not effect["candidates"]
+        routing.propose(
+            db,
+            site,
+            grant,
+            dep,
+            candidate if action in ("publish", "deploy", "rollback") else release,
+            action,
+            args,
+            bound,
+            effect,
+        )
         bound["deployed"] = dep
-    effect["fingerprint"] = digest([lock, effect, bound])
+
+    def stable(entry):
+        if not entry:
+            return entry
+        return {
+            k: v
+            for k, v in entry.items()
+            if k
+            not in (
+                "public_checks",
+                "ingress_status",
+                "ingress_observed_at",
+                "ingress_retry_at",
+                "ingress_error",
+            )
+        }
+
+    pinned = dict(
+        lock, dep=stable(lock["dep"]), peers=[stable(v) for v in lock.get("peers", [])]
+    )
+    effect["fingerprint"] = digest(
+        [pinned, effect, dict(bound, deployed=stable(bound.get("deployed")))]
+    )
     return dict(
         **info, actor=grant.actor, action=action, args=args, bound=bound, effect=effect
     )

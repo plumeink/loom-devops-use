@@ -30,7 +30,10 @@ from sdk.manifest import sha, snapshot
 def run(root, project, consumer=None, upgrade=None):
     with ExitStack() as stack:
         db = Store(root / "manager")
-        stack.callback(db.db.close)
+        stack.callback(db.close)
+        # Keep the manager connection out of the RA and OIC subprocesses.
+        database = os.environ.pop("LOOM_DEVOPS_DATABASE_URL")
+        stack.callback(os.environ.__setitem__, "LOOM_DEVOPS_DATABASE_URL", database)
         bins = Path(
             os.environ.get("LOOM_OI_BIN", "/opt/loom/loom-one/target/one-workbench")
         )

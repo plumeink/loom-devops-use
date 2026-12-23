@@ -74,9 +74,35 @@ def docker(*args, timeout=45):
     ).strip()
 
 
+def offline_driver(work, wheelhouse, script):
+    """Stage Python wheels for the locked Linux runtime without mounting the host venv."""
+    wheels = work / "wheels"
+    wheels.mkdir()
+    for path in wheelhouse.glob("*.whl"):
+        if path.is_symlink() or not path.is_file():
+            raise SystemExit("Expected regular wheel files")
+        shutil.copyfile(path, wheels / path.name)
+    if not any(wheels.iterdir()):
+        raise SystemExit("Expected offline Python wheels in --wheelhouse")
+    shutil.copyfile(ROOT / "requirements.txt", work / "requirements.txt")
+    # Install only in the disposable container's tmpfs. Preserve paired-mode stdin.
+    bootstrap = """
+import os, subprocess, sys
+subprocess.run([sys.executable, "-B", "-m", "pip", "--isolated", "install",
+                "--no-index", "--only-binary=:all:", "--no-cache-dir", "--no-compile",
+                "--find-links=/example/wheels", "--target=/tmp/manager-libs",
+                "-r", "/example/requirements.txt"], stdin=subprocess.DEVNULL, check=True)
+os.environ["PYTHONPATH"] = "/tmp/manager-libs:/example"
+os.execv(sys.executable, [sys.executable, "-B", *sys.argv[1:]])
+"""
+    return ["-c", bootstrap, *script]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--lock", type=Path, required=True)
+    parser.add_argument("--wheelhouse", type=Path,
+                        help="Offline Linux wheels for requirements.txt if the runtime lacks psycopg")
     parser.add_argument("--supervised", action="store_true",
                         help="Exercise opt-in supervised updates with synthetic packages")
     parser.add_argument("--provider-file", type=Path,
@@ -169,6 +195,8 @@ def main():
                 "/example/second.zip",
                 "--with-ra",
             ]
+        if args.wheelhouse:
+            script = offline_driver(work, args.wheelhouse, script)
         shutil.copyfile(args.harness, work / "harness.py")
         if args.travel_dir:
             shutil.copyfile(args.relay, work / "replica_ra.py")
@@ -226,6 +254,12 @@ def main():
         else:
             raise SystemExit("Disposable database failed to start")
 
+        # Use a separate database and a non-superuser on the same isolated PG.
+        docker("exec", pg, "psql", "-X", "-h", "127.0.0.1", "-U", "postgres",
+               "-v", "ON_ERROR_STOP=1", "-c", "CREATE ROLE devops_test LOGIN",
+               "-c", "CREATE DATABASE devops_test OWNER devops_test",
+               "-c", "REVOKE CONNECT ON DATABASE devops_test FROM PUBLIC")
+
         volumes = ["-v", f"{work}:/example:ro"]
         if args.provider_file:
             model_bridge(stack, work, args.provider_file)
@@ -279,6 +313,8 @@ def main():
                 "LOOM_REDIS_URL=redis://127.0.0.1:6379",
                 "-e",
                 "LOOM_DATABASE_URL=postgresql://postgres@127.0.0.1:5432/postgres",
+                "-e",
+                "LOOM_DEVOPS_DATABASE_URL=postgresql://devops_test@127.0.0.1:5432/devops_test",
                 "-e",
                 "LOOM_TEST_BIN=/opt/loom/loom-remote-agent/target/debug/loom-harness",
                 "--entrypoint",
