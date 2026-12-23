@@ -7,6 +7,10 @@ from sdk.contract import Refusal, digest, new, require
 from sdk.manifest import bindings
 
 
+def deployment_ref(environment, name):
+    return "dep-" + digest([environment, name])[:24]
+
+
 def active(db):
     return {
         key: d for key, d in db.all("deployment").items() if d["state"] != "removed"
@@ -31,7 +35,7 @@ def obsolete(db, dep):
     ]
 
 
-def proposal(db, site, grant, action, args):
+def proposal(db, site, grant, action, args, *, project_record=None):
     grant.check("preflight", args)
     members = active(db)
     existing = args.get("deployment")
@@ -44,10 +48,10 @@ def proposal(db, site, grant, action, args):
     if envname:
         info.update(
             environment=envname,
-            deployment=existing or "dep-" + digest([envname, args["name"]])[:24],
+            deployment=existing or deployment_ref(envname, args["name"]),
         )
     grant.check("preflight", info)
-    model = db.get("project", project, False)
+    model = project_record or db.get("project", project, False)
     if model and model.get("removed"):
         model = None
     effect = dict(
@@ -71,6 +75,9 @@ def proposal(db, site, grant, action, args):
         )
         source = site["sources"].get(args["source"])
         require(source and grant.has("sources", args["source"]), "source_denied")
+        require(not source.get("github") and not (
+            model and site["sources"].get(model["source"], {}).get("github")
+        ), "github_managed")
         version = model["revision"] + 1 if model else 1
         record = dict(
             project=project,

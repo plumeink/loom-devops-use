@@ -6,7 +6,7 @@ from pathlib import Path
 from sdk.contract import CALLS, CHANGES, GROUPS
 
 HELP = {
-    "discover": "查找有权使用的项目、环境和部署，可按域名、节点或线路反查",
+    "discover": "查找有权使用的项目、环境和部署，可按域名、节点或线路反查。需要版本和可选服务名时，单独传 include_choices=true",
     "status": "按 target 查看端点、环境网络或部署状态，只有 routes 中通过验证的 URL 才能报告公网已通",
     "history": "按 target 查看操作、制品、备份或故障",
     "get_operation": "按 operation_id 或 plan_ref 查原操作，断线后先查再决定",
@@ -48,6 +48,8 @@ def generate():
         for key in (required + " " + optional).split():
             if key == "confirm":
                 props[key] = dict(type="boolean", const=True)
+            elif key == "include_choices":
+                props[key] = dict(type="boolean")
             elif key == "limit":
                 props[key] = dict(type="integer", minimum=1, maximum=50)
             elif key in ("target", "input"):

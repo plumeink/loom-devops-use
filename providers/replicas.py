@@ -1,5 +1,8 @@
 """Site-allocated Docker replicas. No container names, ports or Docker flags from callers."""
 
+import http.client
+import ipaddress
+import time
 import re
 import ssl
 from contextlib import nullcontext
@@ -81,8 +84,12 @@ def validate(conf, shape):
     for member in members:
         require(type(member) is dict, "invalid_replicas")
         hosts.add(_name(member.get("name")))
-        ports.add(_port(member.get("port")))
-    require(len(hosts) == len(ports) == len(members), "duplicate_replica")
+        if conf.get("internal"):
+            require("port" not in member and shape.get("protocol") != "https", "invalid_port")
+        else:
+            ports.add(_port(member.get("port")))
+    require(len(hosts) == len(members) and (conf.get("internal") or len(ports) == len(members)),
+            "duplicate_replica")
     wait = conf.get("wait", 12)
     require(type(wait) is int and 0 < wait <= 120, "invalid_wait")
     tls = _probe_tls(conf) if shape.get("protocol") == "https" else None
@@ -110,9 +117,10 @@ def _slots(site, dep, unit, conf, shape):
         result.append(dict(
             name=name, member=member["name"], labels=labels, active=index < count,
             address=f'{name}:{shape["port"]}', network=conf["network"],
-            port=shape["port"], local=member["port"], wait=conf.get("wait", 12),
-            mounts=mounts[index], tls=tls,
-            probe=f'{scheme}://127.0.0.1:{member["port"]}{shape["health"]}',
+            port=shape["port"], local=member.get("port"), wait=conf.get("wait", 12),
+            mounts=mounts[index], tls=tls, restricted=conf.get("restricted", False),
+            probe=(shape["health"] if conf.get("internal") else
+                   f'{scheme}://127.0.0.1:{member["port"]}{shape["health"]}'),
         ))
     return result
 
@@ -138,10 +146,12 @@ def _owned(slot):
         row.get("Name") == "/" + slot["name"] and re.fullmatch("[0-9a-f]{64}", row.get("Id", ""))
         and all(labels.get(k) == v for k, v in slot["labels"].items()), "foreign_container",
     )
+    expected = {} if slot["local"] is None else {
+        f'{slot["port"]}/tcp': [{"HostIp": "127.0.0.1", "HostPort": str(slot["local"])}]
+    }
     require(
-        host["NetworkMode"] == slot["network"] and host["PortBindings"] == {
-            f'{slot["port"]}/tcp': [{"HostIp": "127.0.0.1", "HostPort": str(slot["local"])}]
-        }, "replica_slot_changed",
+        host["NetworkMode"] == slot["network"] and (host["PortBindings"] or {}) == expected,
+        "replica_slot_changed",
     )
     mounts = row.get("Mounts", [])
     require(
@@ -154,12 +164,40 @@ def _owned(slot):
     return row
 
 
+def _internal_probe(row, slot):
+    # Only the address Docker assigned to the verified replica on its single
+    # internal bridge is eligible. No DNS, proxy, redirects or published ports.
+    networks = row["NetworkSettings"]["Networks"]
+    require(set(networks) == {slot["network"]}, "replica_slot_changed")
+    try:
+        ip = ipaddress.IPv4Address(networks[slot["network"]]["IPAddress"])
+    except ValueError:
+        raise Refusal("invalid_probe") from None
+    require(any(ip in ipaddress.ip_network(net) for net in (
+        "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")), "invalid_probe")
+    end = time.monotonic() + slot["wait"]
+    while True:
+        client = http.client.HTTPConnection(str(ip), slot["port"], timeout=1)
+        try:
+            client.request("GET", slot["probe"])
+            if 200 <= client.getresponse().status < 300:
+                return
+        except (OSError, http.client.HTTPException):
+            pass
+        finally:
+            client.close()
+        require(time.monotonic() < end, "health_failed")
+        time.sleep(0.25)
+
+
 def _check(slot, image=None, expected_id=None):
     row = _owned(slot)
     require(row and row["State"]["Running"], "health_failed")
     require(image is None or row["Image"] == image, "wrong_image")
     require(expected_id is None or row["Id"] == expected_id, "replica_changed")
-    if slot["tls"] is None:
+    if slot["local"] is None:
+        _internal_probe(row, slot)
+    elif slot["tls"] is None:
         rt.probe(slot["probe"], slot["wait"])
     else:
         rt.probe(slot["probe"], slot["wait"], tls=slot["tls"])
@@ -180,10 +218,19 @@ def _create(slot, artifact):
     for target, (source, writable) in slot["mounts"].items():
         flags = "" if writable else ",readonly"
         mounts.extend(("--mount", f"type=bind,source={source},target={target}{flags}"))
+    if slot["local"] is None:
+        verified = rt.docker("network", "inspect", "--format",
+                             "{{.Internal}} {{.Driver}} {{.Name}}", slot["network"])
+        require(verified == "true bridge " + slot["network"], "invalid_replica_network")
     return rt.docker(
         "run", "-d", "--name", slot["name"], "--network", slot["network"],
         "--restart", "unless-stopped", "--security-opt", "no-new-privileges",
-        "--pull", "never", "-p", f'127.0.0.1:{slot["local"]}:{slot["port"]}',
+        "--pull", "never",
+        *([] if slot["local"] is None else
+          ["-p", f'127.0.0.1:{slot["local"]}:{slot["port"]}']),
+        *(["--memory", "512m", "--cpus", "1", "--pids-limit", "256",
+           "--log-opt", "max-size=10m", "--log-opt", "max-file=3"]
+          if slot.get("restricted") else []),
         *mounts, *labels, artifact,
     )
 

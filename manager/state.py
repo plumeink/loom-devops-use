@@ -157,9 +157,16 @@ class Store:
                 (self.site_id, kind, key, compact(value)),
             )
 
-    def site(self):
+    def base_site(self):
         site = loads((self.path / "site.json").read_text(encoding="utf-8-sig"))
         require(site.get("version") == 1, "invalid_site")
+        return site
+
+    def site(self):
+        site = self.base_site()
+        if site.get("github"):
+            from manager.intake import materialize, _catalog
+            return materialize(site, _catalog(self))
         return site
 
     @contextlib.contextmanager

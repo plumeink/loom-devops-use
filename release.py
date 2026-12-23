@@ -44,6 +44,8 @@ def build(output):
         "bundle.py",
         "requirements.txt",
         "manager/api.py",
+        "manager/intake.py",
+        "providers/github.py",
         "manager/ingress.py",
         "manager/routing.py",
         "providers/network.py",

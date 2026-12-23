@@ -14,7 +14,7 @@
   },
   "actions": {
     "discover": {
-      "description": "查找有权使用的项目、环境和部署，可按域名、节点或线路反查",
+      "description": "查找有权使用的项目、环境和部署，可按域名、节点或线路反查。需要版本和可选服务名时，单独传 include_choices=true",
       "input_schema": {
         "type": "object",
         "required": [],
@@ -43,6 +43,9 @@
           "cursor": {
             "type": "string",
             "minLength": 1
+          },
+          "include_choices": {
+            "type": "boolean"
           }
         },
         "additionalProperties": false

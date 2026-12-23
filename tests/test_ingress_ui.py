@@ -64,7 +64,9 @@ async function check(page) {
     if (request.url() !== 'http://127.0.0.1:8585/v1/call') return route.abort();
     const {action,input} = request.postDataJSON();
     requests.push({action,input});
-    if (action === 'discover') return route.fulfill({json:{items:input.query?[dep]:[env,dep]}});
+    if (action === 'discover') return route.fulfill({json:{items:input.query?[dep]:[env,dep,{kind:'project',project:'music'}],
+      choices:{sources:[{source:'repo',project:'music',registered:true,revisions:['r1','r2'],current:'r2'}],
+      slots:[{environment:'test',project:'music',name:'music-next'}]}}});
     if (action === 'status') return route.fulfill({json:input.target.environment?{...env,network}:passed?routed:
       {...dep,ingress_revision:3,ingress_status:'pending',ingress:[old],
        public_checks:[{domain:old.domain,business:'pending',code:'dns_not_ready'}]}});
@@ -98,6 +100,19 @@ async function check(page) {
   await page.getByLabel('管理凭据').fill('fixture');
   await page.getByLabel('管理凭据').press('Enter');
   await $('list').getByText('music-prod').waitFor();
+  assert.ok(!await $('topology').isVisible());
+  await $('tasks').getByText('上线新服务').click();
+  assert.equal(await $('fields').locator('[name=name]').inputValue(),'music-next');
+  await $('publishDomain').fill('new.example.com');
+  assert.deepEqual(await preview(),{action:'publish',input:{project:'music',environment:'test',name:'music-next',
+    revision:'r2',ingress:[{domain:'new.example.com'}]}});
+  await close('editor');
+  await $('tasks').getByText('绑定域名').click();
+  await $('taskBody').getByText(dep.name).click();
+  await $('routeDomain').waitFor();
+  assert.ok(await $('change').isHidden());
+  await close('drawer');
+  await go('network');
   await $('graph').locator('.station').first().waitFor();
   assert.equal(await $('graph').locator('a').count(),0);
   passed=true;
@@ -116,12 +131,13 @@ async function check(page) {
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   await $('list').locator('.service-name').click();
   await $('routes').locator('.route').waitFor();
-  await $('change').click();
-  await $('action').selectOption('change_runtime');
+  await $('status').click();
+  await $('details').getByText('启停与副本').click();
   await $('fields').locator('select').selectOption('scale');
   const replicas=$('fields').locator('input[name=replicas]');
   await replicas.fill('3');
   assert.deepEqual(await preview(),{action:'change_runtime',input:{deployment:'dep-x',intent:'scale',replicas:3}});
+  await $('revise').click();
   await replicas.fill('4');
   assert.ok(await $('confirm').isDisabled());
   await close('editor');
@@ -146,22 +162,23 @@ async function check(page) {
   assert.equal(requests.filter(r=>r.action==='discover').at(-1).input.query,old.domain);
   await $('list').getByText(old.domain).click();
   await $('networkTab').click();
-  await button('撤下').waitFor();
+  await button('解绑').waitFor();
   assert.match(await $('networkIntro').innerText(),/等待公网验证/);
   assert.match(await $('routes').innerText(),/解析尚未就绪/);
   assert.equal(await $('routes').locator('a').count(),0);
   assert.match(await $('routes').innerText(),/old\.example\.com\/music/);
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  await $('status').click();
   await $('change').click();
   await $('editor').waitFor();
   assert.equal(await $('action').inputValue(),'publish');
   if (!await $('args').isVisible()) await $('advanced').locator('summary').click();
   await $('args').fill(JSON.stringify({deployment:dep.deployment,revision:'r1'}));
-  await $('publishDomain').fill('new.example.com');
-  assert.deepEqual(await preview(),{action:'publish',input:{
-    deployment:dep.deployment,revision:'r1',ingress:[{domain:'new.example.com'}]}});
+  assert.ok(await $('publishDomain').isHidden());
+  assert.deepEqual(await preview(),{action:'publish',input:{deployment:dep.deployment,revision:'r1'}});
   await close('editor');
-  await button('增加别名').click();
+  await $('networkTab').click();
+  await button('添加别名').click();
   assert.ok(await $('confirm').isDisabled());
   await $('routeDomain').fill('alias.example.com');
   await $('prepareRoute').click();
@@ -178,9 +195,10 @@ async function check(page) {
   await $('prepareRoute').click();
   assert.deepEqual(await draft(),{...base,add:[alias],remove});
   await close('editor');
-  await button('撤下').click();
+  await button('解绑').click();
   assert.deepEqual(await draft(),{...base,remove});
   await close('editor');
+  await $('addRoute').click();
   await $('routeDomain').fill('other.example.com');
   await $('prepareRoute').click();
   assert.deepEqual(await preview(),{action:'set_ingress',input:{
@@ -193,7 +211,7 @@ async function check(page) {
   assert.deepEqual(requests.filter(r=>r.action==='set_ingress'),
     [{action:'set_ingress',input:{plan_ref:'plan-x',confirm:true}}]);
   await $('networkTab').click();
-  await button('增加别名').click();
+  await button('添加别名').click();
   await $('routeDomain').fill('private.example.com');
   await close('drawer');
   await $('toggle').click();

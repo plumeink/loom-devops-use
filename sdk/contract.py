@@ -90,7 +90,7 @@ CHANGES = {
     "prune": ("deployment", ""),
 }
 CALLS = {
-    "discover": ("", "kind query project environment limit cursor"),
+    "discover": ("", "kind query project environment limit cursor include_choices"),
     "status": ("target", ""),
     "history": ("target", "kind ref limit cursor"),
     "get_operation": ("", "operation_id plan_ref"),
@@ -116,6 +116,8 @@ def check(action, args, preflight=False):
         elif key in ("ingress", "add", "update", "remove"):
             require(type(value) is list and 0 < len(value) <= 64)
             require(all(type(v) is dict for v in value))
+        elif key == "include_choices":
+            require(type(value) is bool)
         elif key == "confirm":
             require(value is True, "confirmation_required")
         elif key in ("replicas", "limit", "expected_revision"):

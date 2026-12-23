@@ -1,9 +1,9 @@
 """One submission path for the CLI, the management UI and OI."""
 
 from manager import routing, ingress
-from manager.plan import active, preview, recheck
+from manager.plan import active, deployment_ref, preview, recheck
 from manager.state import Grant, now, page, public
-from sdk.contract import CHANGES, Refusal, check, digest, new, require
+from sdk.contract import CHANGES, SERVICE, Refusal, check, digest, label, new, require
 
 
 def visible(grant, record):
@@ -106,14 +106,81 @@ def accept(db, site, grant, action, args, request):
     return op
 
 
+def deployment_choices(site, grant, projects, deployments):
+    """Return only selectable references, never the underlying site configuration."""
+
+    def selectable(key):
+        try:
+            label(key)
+            return True
+        except Refusal:
+            return False
+
+    sources, slots = [], []
+    registered = {
+        k: v.get("source")
+        for k, v in projects.items()
+        if not v.get("removed") and selectable(k)
+    }
+    for key, source in site.get("sources", {}).items():
+        project = source.get("project")
+        if not (selectable(key) and selectable(project)):
+            continue
+        if not (grant.has("projects", project) and grant.has("sources", key)):
+            continue
+        current_source = registered.get(project) == key
+        if source.get("github") and not current_source:
+            continue
+        if not current_source and not grant.has("actions", "save_project"):
+            continue
+        retired = set(source.get("retired", []))
+        revisions = [
+            r for r in source.get("revisions", {}) if r not in retired and selectable(r)
+        ]
+        item = dict(
+            source=key, project=project, registered=current_source, revisions=revisions
+        )
+        if source.get("current") in revisions:
+            item["current"] = source["current"]
+        sources.append(item)
+
+    available = registered.keys() | {s["project"] for s in sources}
+    for environment, env in site["environments"].items():
+        if env.get("offline") or env.get("taken_over") or not selectable(environment):
+            continue
+        for name, slot in env.get("slots", {}).items():
+            project = slot.get("project")
+            if (
+                slot.get("adopt_only")
+                or project not in available
+                or not selectable(name)
+            ):
+                continue
+            ref = deployment_ref(environment, name)
+            if ref in deployments and deployments[ref]["state"] != "removed":
+                continue
+            item = dict(environment=environment, project=project, name=name)
+            if grant.sees(dict(item, deployment=ref)):
+                slots.append(item)
+
+    intents = ("start", "stop", "restart", "scale")
+    return dict(
+        sources=sources,
+        slots=slots,
+        actions=[a for a in SERVICE if grant.has("actions", a)],
+        intents=[i for i in intents if grant.has("intents", i)],
+    )
+
+
 def discover(db, site, grant, args):
     rows = []
+    tables = {}
     q = args.get("query", "").casefold()
     for kind in ("project", "environment", "deployment"):
         if args.get("kind", kind) != kind:
             continue
-        table = site["environments"] if kind == "environment" else db.all(kind)
-        for key, data in table.items():
+        tables[kind] = site["environments"] if kind == "environment" else db.all(kind)
+        for key, data in tables[kind].items():
             item = {kind: key}
             for k in (
                 "project",
@@ -156,7 +223,22 @@ def discover(db, site, grant, args):
                 or any(ingress.matches(h, q.rstrip(".")) for h in hosts)
             ):
                 rows.append(dict(item, kind=kind))
-    return page(rows, grant.actor, args)
+    result = page(rows, grant.actor, args)
+    if (
+        args.get("include_choices")
+        and args.keys() <= {"limit", "include_choices"}
+        and grant.has("actions", "status")
+        and grant.has("actions", "preflight")
+    ):
+        result["choices"] = deployment_choices(
+            site, grant, tables["project"], tables["deployment"]
+        )
+        if site.get("github"):
+            from manager import intake
+            catalog = intake.choices(db, site, grant)
+            if catalog:
+                result["choices"]["onboarding"] = catalog
+    return result
 
 
 def query(db, site, grant, action, args):

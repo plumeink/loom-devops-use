@@ -97,6 +97,32 @@ class Replicas(unittest.TestCase):
     def backends(self):
         return replicas.backends(self.site, self.dep, "web", self.conf, self.shape)
 
+    def test_internal_network_without_host_bindings(self):
+        self.conf.update(internal=True, restricted=True, members=[dict(name="blue")])
+        slot, = replicas._slots(self.site, self.dep, "web", self.conf, self.shape)
+        with patch.object(replicas.rt, "docker", return_value="true bridge team-other"):
+            with self.assertRaisesRegex(Refusal, "invalid_replica_network"):
+                replicas._create(slot, A)
+        with patch.object(replicas.rt, "docker", side_effect=["true bridge polaris-b-apps", "id"]) as run:
+            self.assertEqual(replicas._create(slot, A), "id")
+            self.assertNotIn("-p", run.call_args.args)
+            self.assertIn("--memory", run.call_args.args)
+        network = dict(IPAddress="172.28.0.3")
+        row = dict(NetworkSettings=dict(Networks={self.conf["network"]: network}))
+        with patch("providers.replicas.http.client.HTTPConnection") as client:
+            client.return_value.getresponse.return_value.status = 200
+            replicas._internal_probe(row, slot)
+            client.assert_called_once_with("172.28.0.3", 80, timeout=1)
+            client.return_value.request.assert_called_once_with("GET", "/ready")
+            for ip in ("127.0.0.1", "169.254.169.254", "example.com"):
+                network["IPAddress"] = ip
+                with self.assertRaisesRegex(Refusal, "invalid_probe"):
+                    replicas._internal_probe(row, slot)
+            self.assertEqual(client.call_count, 1)
+            row["NetworkSettings"]["Networks"]["other"] = {}
+            with self.assertRaisesRegex(Refusal, "replica_slot_changed"):
+                replicas._internal_probe(row, slot)
+
     def test_roll_restart_stop_resume_scale_probe_undeploy(self):
         records = self.backends()
         self.assertEqual(list(records), ["blue", "green"])

@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import psycopg
 
 from executor.jobs import drain
-from manager import routing
+from manager import intake, routing
 from manager.api import call
 from manager.maintenance import tick
 from manager.supervision import tick as supervise
@@ -68,10 +68,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_result(503, dict(error="manager_busy"))
             try:
                 with closing(self.server.reopen()) as db:
-                    actor = get_actor(db.site(), self.headers.get("Authorization", ""))
-                    result = call(
-                        db, actor, req["action"], req["input"], req.get("request_id")
-                    )
+                    actor = get_actor(db.base_site(), self.headers.get("Authorization", ""))
+                    if req["action"] in intake.ACTIONS:
+                        result = intake.call(db, actor, req["action"], req["input"])
+                    else:
+                        result = call(
+                            db, actor, req["action"], req["input"], req.get("request_id")
+                        )
             finally:
                 self.server.connections.release()
             self.server.signal.set()
@@ -98,6 +101,7 @@ def serve(db, port):
     server = server_at(db, port)
 
     # Keep one session for the worker. Web requests use at most four others.
+    network_enabled = bool(db.base_site().get("network"))
     db.close()
 
     def background():
@@ -133,7 +137,7 @@ def serve(db, port):
                 print("Public ingress observation unavailable, retrying", flush=True)
             time.sleep(5)
 
-    if db.site().get("network"):
+    if network_enabled:
         threading.Thread(
             target=public_probes, daemon=True, name="ingress-observer"
         ).start()

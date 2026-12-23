@@ -96,6 +96,18 @@
       <path d="M67 46l12-6" stroke="#d4ffef" stroke-width="3.5" stroke-linecap="round"/>
     </g>
   </symbol>
+  <symbol id="repository" viewBox="0 0 100 100">
+    <use href="#plinth"/>
+    <path d="M22 48V15q0-4 4-6l6-3q2-1 5 0l36 18q5 2 5 7v28q0 4-4 6l-5 3q-3 2-6 0L27 50Z" fill="url(#purple)"/>
+    <path d="M23 11l8-5q3-2 7 0l37 19-11 6Z" fill="url(#ice)" stroke="#bdbdea"/>
+    <path d="M22 46V15q0-5 5-3l36 18q5 2 5 7v29q0 4-5 2L27 51q-5-2-5-5" fill="url(#lit)" stroke="#fff"/>
+    <g transform="matrix(1 .5 0 1 45 40)" fill="none" stroke="#fff" stroke-width="2.6">
+      <path d="M-9-6V5m0 0Q-9 1 0 1T9-6"/>
+      <circle cx="-9" cy="-9" r="3.2"/><circle cx="9" cy="-9" r="3.2"/><circle cx="-9" cy="8" r="3.2"/>
+    </g>
+    <circle cx="70" cy="58" r="11" fill="url(#aqua)" stroke="#fff" stroke-width="1.5"/>
+    <path d="M70 53v10m-5-5h10" stroke="#fff" stroke-width="2.5" stroke-linecap="round"/>
+  </symbol>
   <symbol id="island" viewBox="0 0 440 192">
     <g fill="none" stroke="#aaa1f7" stroke-width="1.4">
       <path d="M20 120 96 78 216 140 343 76 422 118M36 50l94 48-66 34M306 96l68 35M166 112l-42 22 46 24M254 121l48 24-41 23"/>

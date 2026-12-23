@@ -27,7 +27,7 @@ Agent 默认只看有权使用的目标、动作和简短摘要。工具说明�
 
 | Action | 输入 | 返回与约束 |
 | --- | --- | --- |
-| `discover` | `kind?, query?, project?, environment?` | 列出获准的 `project / environment / deployment`，默认跨三类搜索。每项给引用、用途、状态和可用下一步。环境摘要包含能力和剩余资源的观测时间 |
+| `discover` | `kind?, query?, project?, environment?, include_choices?` | 列出获准的 `project / environment / deployment`，默认跨三类搜索。每项给引用、用途、状态和可用下一步。环境摘要包含能力和剩余资源的观测时间 |
 | `status` | `target` | 查看项目来源与修订、环境供给或部署的期望与实际版本、健康、副本、依赖、使用方、维护策略及其修订和进行中的操作。报告离线、过期和最近观测时间 |
 | `history` | `target, kind?, ref?` | 查询 `release / operation / backup / incident`，默认最近操作。带 `kind` 和该类 `ref` 时返回单项详情。发行记录含未部署候选、制品摘要、验收与恢复资格，故障记录关联后续处置 |
 | `get_operation` | `operation_id` 或 `plan_ref` | 取回原操作的步骤、已变更对象、检查点、实际结果与下一步。未受理、仍在核对和已完成须可区分 |
@@ -35,6 +35,14 @@ Agent 默认只看有权使用的目标、动作和简短摘要。工具说明�
 | `preflight` | `action, input` | 仅预览下表中 13 个变更动作。按动作校验对应结构，返回影响、阻塞项、审批要求和可执行时的 `plan_ref`。不构建、不申请资源、不改目标 |
 
 网络查询沿用三类 `target`。`discover` 可按域名查部署，`status` 展示可用端点、域名范围、线路、入口修订及实际健康。`diagnose` 定位故障层，`history(kind=operation)` 追溯入口差异，`get_operation` 给出验收过的地址和未完成原因。见[网络回执](ingress.md#observe)。
+
+#### 首次部署时如何选择版本和位置
+
+在 `discover` 传入 `include_choices=true` 且同时拥有 `status` 和 `preflight` 权限时，无筛选首页（可传 `limit`）会附上 `choices`。默认只返回列表和翻页信息。搜索、筛选和翻页时省略。各项只含授权范围内的名称，不含主机路径或凭据。
+
+- `sources` 按 `project` 和 `source` 给出未退役的源码版本 `revisions`。站点指定的 `current` 仍可选时才返回。`registered` 为真表示该项目当前登记了这个来源。查看其他来源还需要 `save_project` 权限。发布时将所选源码版本传给 `revision`，项目登记的修订号另用于修改登记。
+- `slots` 给出可供首次部署选择的 `project, environment, name` 组合。名称由站点预先分配。已停止的部署仍占用原位置，更新已有部署时直接传 `deployment`。
+- `actions` 与 `intents` 分别列出获准的操作和启停、重启、扩容选项。选中位置不会预留资源，实际可执行范围仍以预检和提交时的核验为准。
 
 ### devops-release · 构建与发布
 

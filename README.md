@@ -10,6 +10,7 @@ Loom DevOps 的目标是让人和 Agent 用同一套发布记录管理普通项�
 
 ## 从哪里开始
 
+- [从网页部署 GitHub 项目](docs/console.md)只需提供公开仓库、运行环境和域名。站点管理员先[配置部署资源和授权](docs/spec/reference/projects.md#github-网页接入)。管理台还支持已有来源发布、调整副本、回滚和排查故障。
 - [One 项目发布](docs/iteration.md)说明离线申请、批准、Registry 分发、指定 Agent 验收、撤权与回退。维护者可以[按版本授权自动发布和持续探测](docs/iteration.md#supervision)。
 - [规范入口](docs/spec/README.md)汇总目标、架构和验收。
 - [Agent 调用契约](docs/spec/reference/actions.md)列出五个 Service 的 21 个 Action，含 `set_ingress`。

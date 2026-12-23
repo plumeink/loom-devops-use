@@ -56,3 +56,34 @@
 旧维护器交给 DevOps 托管时，先停本地定时切换、控制台写操作和其他升级入口，核对在途操作与真实摘要，再转交执行权。保留应用只读检测和验收能力。移交失败时维持单一可写入口或暂停变更。
 
 已知故障优先按检查与恢复规则处理。遇到新接口、渲染回归等需要改代码的情况，保留失败材料和复现步骤，由获准的 RA 维护 Agent 或人修复并经原项目 CI 重新发布。RA 不在线时保留事项。One 可以协调优先级，部署继续使用已有授权与检查。
+
+## GitHub 网页接入
+
+管理台在 `/v1/call` 开放三个额外操作。它们只接受明确授权的站点操作者，不向 OIApp 的 21 个 Action 添加站点写权限。浏览器用 `discover(include_choices=true)` 返回的 `choices.onboarding` 展示可用环境、已登记仓库和管理权限。未授权时整个字段缺省。
+
+站点准备已有入口的环境和 Docker 内部桥，每个位置用一条独立的桥，命名以网关命名空间加连字符开头。把站点 Nginx 网关接入这些桥。只有网关和该服务的两个副本需要接入该桥。管理器须能从宿主机探测 Docker 分配的 RFC 1918 IPv4 地址，容器不发布宿主端口。网关重建时需恢复这些网络连接。下例为站点配置增量示意，需保留已有环境、权限与其他配置。
+
+```json
+{
+  "github": {
+    "team": {
+      "static_image": "nginx:1.28-alpine",
+      "allow_dockerfile": false,
+      "domains": ["*.apps.example.com", "*-team.example.com"],
+      "slots": [{"network":"team-github-01"}, {"network":"team-github-02"}]
+    }
+  },
+  "grants": {
+    "operator": {
+      "github_hosts": ["team"],
+      "manage_environments": true
+    }
+  }
+}
+```
+
+- 生产环境应把静态镜像固定到已验证的仓库摘要。位置顺序与网络名持久绑定，扩容时在数组末尾追加。基础环境必须已授权域名入口和公网节点。授权用户需要该环境的操作范围、查询、预检、登记、构建、部署、发布、入口操作权限，以及登记、发布与入口审批权。只有明确列入 `github_hosts` 的身份获得对应新项目、来源和环境范围。单独授予 `manage_environments` 可以编辑环境。对第三方仓库优先使用静态站点模式。开放 Dockerfile 等于允许操作者在 Docker 上构建并运行受信任代码，即使 RUN 禁止联网，守护进程仍可拉取基础镜像。
+- `configure_environment` 接收 environment、base、purpose、capacity、paused 和 expected_revision。创建使用版本 0，更新需匹配当前版本。新环境继承主机的可用线路和域名范围，独立记录用途、准入状态和项目限额。不会复制其他项目或挂载。每个实例上限 1 CPU、512 MiB 内存、256 个进程。主机位置总数固定。
+- `preview_github` 接收 repository、environment、domain，可选 project、port。只接受公开 GitHub HTTPS 仓库，直接从 codeload 下载默认分支归档，核对提交，拒绝跳转、特殊文件和路径穿越。压缩包上限 32 MiB，解包上限 128 MiB、10000 项。站点生成单个 web 单元的清单。预览只写入临时快照与计划，未登记快照一小时后由下次预览清理。
+- `publish_github` 接收确认的 plan_ref。五分钟内复核身份、策略、配置、容量、快照和路由指纹。单个 PostgreSQL 事务登记项目、来源和环境位置，再受理标准 publish。同一计划重复确认返回原操作。通过 get_operation 跟踪进度。首次失败并确认清理后释放位置，已有服务沿用发布恢复流程。不确定的结果须先核查。
+- 备份需同时保留站点配置、PostgreSQL 日志和状态目录下的 github 快照。运行中不要移除已分配的网络、池或已登记快照。应用回滚应在管理台操作。管理器回退至不识别动态项目的版本之前应先释放动态部署并确认网关一致。

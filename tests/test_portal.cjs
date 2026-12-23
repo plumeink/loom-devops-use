@@ -59,9 +59,11 @@ async function run(page) {
     await el('change').click();
     await el('editor').waitFor();
     assert.equal(await el('action').inputValue(), 'publish');
-    if (!await el('args').isVisible()) await el('advanced').locator('summary').click();
+    assert.ok(!await el('args').isVisible());
     assert.equal(JSON.parse(await el('args').inputValue()).deployment, deployment);
-    await el('args').fill(JSON.stringify({deployment, revision: 'two'}));
+    const versions=el('fields').locator('select[name="revision"]');
+    assert.equal(await versions.inputValue(),'two');
+    assert.ok(await el('confirm').isHidden());
   }
   async function connect(actor) {
     await password.fill(credentials[actor] || 'invalid-fixture');
@@ -78,6 +80,21 @@ async function run(page) {
     await el('list').getByText('primary').waitFor();
     assert.equal(await el('list').locator('button').count(), 1);
     assert.doesNotMatch(await el('list').innerText(), /other/);
+    if (actor === 'operator') {
+      await el('tasks').getByText('上线新服务').click();
+      await el('fields').getByText(/没有.*空闲服务名/).waitFor();
+      assert.ok(await el('preview').isDisabled());
+      await el('fields').getByText('更新已有服务').click();
+      await el('taskBody').getByText('primary').click();
+      await el('fields').locator('[name=revision]').waitFor();
+      assert.equal(await el('fields').locator('[name=revision]').inputValue(),'two');
+      await closeDialog('editor');
+      await closeDialog('drawer');
+      await navigation();
+      await el('how').click();
+      await el('taskBody').getByText(/例如项目 demo/).waitFor();
+      await closeDialog('picker');
+    }
     await resourceList('project');
     await el('list').getByText('demo').waitFor();
     assert.doesNotMatch(await el('list').innerText(), /other/);
@@ -150,9 +167,11 @@ async function run(page) {
   assert.equal(initial.target.deployment, deployment);
   assert.deepEqual(initial.sequence, ['server']);
   assert.ok(await el('confirm').isEnabled());
-  await el('args').fill(JSON.stringify({deployment, revision: 'three'}));
+  assert.match(await el('planView').innerText(),/one → two/);
+  await el('revise').click();
+  await el('fields').locator('select[name="revision"]').selectOption('three');
   assert.ok(await el('confirm').isDisabled());
-  await el('args').fill(JSON.stringify({deployment, revision: 'two'}));
+  await el('fields').locator('select[name="revision"]').selectOption('two');
   await preview();
   await closeDialog('editor');
   await closeDialog('drawer');
@@ -187,6 +206,14 @@ async function run(page) {
   assert.ok(job.steps.length);
   await action('status', () => el('status').click());
   await shown('version', 'two');
+  await el('details').getByRole('button',{name:'回滚版本'}).click();
+  const choices=el('fields').locator('[name=release_id]');
+  await choices.locator('option').filter({hasText:'上一个版本'}).waitFor({state:'attached'});
+  assert.match(await choices.textContent(),/one/);
+  await choices.selectOption({index:1});
+  const rollback=await preview();
+  assert.equal(rollback.state,'ready');
+  await closeDialog('editor');
   const history = await action('history', () => el('history').click());
   assert.equal(history.items[0].operation_id, job.operation_id);
   await action('get_operation', () => el('record').getByRole('button').first().click());

@@ -18,7 +18,14 @@ def save(db, op, step, **evidence):
 
 def finish(db, op, status, **facts):
     op.update(status=status, finished=now(), **facts)
-    save(db, op, status)
+    if (status == "failed" and op["action"] == "publish"
+            and op["plan_ref"].startswith("git-")):
+        with db.atomic():
+            save(db, op, status)
+            from manager.intake import release_unused
+            release_unused(db, op["deployment"])
+    else:
+        save(db, op, status)
 
 
 def remember(db, op, dep):
@@ -286,6 +293,9 @@ def run(db, op):
         raise Refusal("invalid_action")
     with db.atomic():
         remember(db, op, old)
+        if a == "undeploy" and site.get("github"):
+            from manager.intake import release_unused
+            release_unused(db, ref)
 
 
 def manage_bound(db, slot, op, dep, candidate, verb):
