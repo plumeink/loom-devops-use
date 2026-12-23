@@ -37,6 +37,15 @@ class OfficialUI(unittest.TestCase):
     def test_search_and_launch_on_mobile(self):
         self.run_browser("launch")
 
+    def test_registry_launch_with_registration(self):
+        self.run_browser("registry")
+
+    def test_chat_launch_for_existing_project_on_mobile(self):
+        self.run_browser("chat")
+
+    def test_mismatched_slot_and_failed_service_verification(self):
+        self.run_browser("failed")
+
     def test_site_links_are_scoped_and_read_only(self):
         self.run_browser("links")
 

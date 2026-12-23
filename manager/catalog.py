@@ -12,11 +12,11 @@ LOOM = (
     ("one", "Loom One", "spark", "运行 One 的个人空间、持续思考与协作。", "准备 One 发行包，连接 RA、OI、Chat、记忆和场景服务。"),
     ("devops", "Loom DevOps", "stack", "管理项目发布、服务状态和访问入口。", "使用独立的管理库与站点目录，避免覆盖当前管理台。"),
     ("oic", "OI Client", "server", "把主机上的应用与工作区接入 OIS。", "准备目标主机、OIS 地址和设备授权。"),
-    ("chat", "Loom Chat", "chat", "保存会话和群聊消息，向参与者实时投递。", "配置接入身份和持久化消息目录。"),
+    ("chat", "Loom Chat", "chat", "保存会话和群聊消息，向参与者实时投递。", "准备已接入 OIS 的 OIC、会话存储目录和 Chat 身份绑定。"),
     ("memory", "Memory Use", "database", "为 Agent 保存和检索经历、实体与关系。", "准备已核准的 OIC 应用包和记忆存储。"),
     ("scene", "3D Scene", "cube", "托管三维场景，支持多人访问和回看。", "准备场景服务端、存储目录和访问配置。"),
     ("magpie", "Magpie", "branch", "统一连接模型供应商，管理模型和调用路由。", "准备固定版本的网关镜像和模型供应商配置。"),
-    ("registry", "OI Registry", "box", "发布应用包，供已接入的设备发现和安装。", "准备 OIC、已核准的 Registry 包和制品存储。"),
+    ("registry", "OI Registry", "box", "维护应用包索引，供设备查找应用和选择版本。", "准备已接入 OIS 的 OIC、核准的 Registry 包和索引目录，分别授权查询与发布。"),
     ("diagram", "Diagram Use", "grid", "把图表描述渲染成可分享的文件。", "准备渲染镜像和应用运行环境。"),
 )
 INFRA = (
@@ -33,6 +33,10 @@ SERVICES = {
     for group, entries in (("loom", LOOM), ("infra", INFRA))
     for key, title, icon, description, setup in entries
 }
+SERVICES["registry"]["launch"] = "由现有 OIC 托管应用包索引，查询与发布分别授权。"
+SERVICES["chat"]["launch"] = (
+    "同时启动仅监听回环地址的 Chat 服务和同机 OI 适配器。会话持久保存，按绑定身份访问。"
+)
 
 
 def official_id(source):

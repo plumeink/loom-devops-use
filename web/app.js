@@ -62,7 +62,17 @@ Object.assign(errorText,{
   binding_unavailable:'已绑定的依赖不可用，请检查依赖服务的版本和健康状态。',
   mode_denied:'当前环境未开放此服务需要的运行模式，请切换环境。',
   provider_not_configured:'请管理员为这个部署位置配置运行方式。',
+  provider_offline:'运行环境的服务管理程序不可用，请管理员检查运行状态和配置。',
+  provider_failed:'运行环境的服务管理程序执行失败，请管理员检查运行日志。',
   explicit_adoption_required:'这个位置需要先由管理员接管已有服务。',
+  local_oic_unavailable:'目标主机的 OIC 不可用，请检查运行状态和配置。',
+  unexpected_host:'OIC 的主机或通道与站点配置不符，请管理员核对部署位置。',
+  service_not_registered:'应用尚未就绪或未完成注册，请检查 OIC 与 OIS 的连接。',
+  official_service_unavailable:'服务未通过 OIS 验证，请检查运行状态和访问授权。',
+  official_site_mismatch:'站点配置与批准的部署位置不符，请管理员核对来源和位置。',
+  official_secret_missing:'服务凭据缺失或文件权限不符，请管理员检查凭据配置。',
+  unexpected_instance:'OIC 上的实例与批准的配置不符，请管理员核对实例和服务权限。',
+  unexpected_package:'OIC 上的应用包与批准的版本不符，请管理员核对来源和版本。',
   image_changed:'本机镜像与批准的版本不一致，请管理员重新核对。',
   data_source_mismatch:'数据目录和来源的授权不匹配，请管理员核对部署位置。',
   invalid_data_network:'数据库需要一条单独的 Docker 内部网桥。',
@@ -380,7 +390,8 @@ function serviceState(key){
   const resume=allowed('get_operation','change_runtime')&&choices.intents?.includes('start');
   const ready=installed.length?resume&&installed.some(d=>d.state==='stopped'):launches.length>0;
   const connected=installed.length>0||links.length>0;
-  return {key,sources,available,candidates,installed,links,launches,resume,ready,connected,
+  const launchNote=!installed.length&&launches.length?services[key].launch:null;
+  return {key,sources,available,candidates,installed,links,launches,launchNote,resume,ready,connected,
     rank:ready?0:installed.length?1:links.length?2:sources.length?3:4};
 }
 function setupInfo(state){
@@ -416,7 +427,7 @@ function serviceCard(state){
   const icon=node('span','mark color'+(color<0?info.group==='loom'?0:1:color%5),svg(info.icon));
   const heading=node('div','line',icon,node('div','grow',node('h3','',info.title),
     node('small','',info.group==='loom'?'Loom 服务':'配套基础服务')));
-  const root=node('article','service-card',heading,node('p','',info.description));
+  const root=node('article','service-card',heading,node('p','',state.launchNote||info.description));
   root.dataset.service=key;
   if(installed.length){
     for(const d of installed){
@@ -467,7 +478,7 @@ function discoverServices(){
     const query=search.value.trim().toLowerCase();
     const matches=entries.filter(s=>{
       const info=services[s.key];
-      return member(s,filter)&&[s.key,info.title,info.description,...s.sources.map(x=>x.project),
+      return member(s,filter)&&[s.key,info.title,info.description,s.launchNote,...s.sources.map(x=>x.project),
         ...s.installed.map(nameOf),...s.links.map(l=>l.name)].join(' ').toLowerCase().includes(query);
     });
     for(const btn of filters.children)btn.setAttribute('aria-pressed',String(filter===btn.dataset.filter));
@@ -528,12 +539,17 @@ async function reviewService(key,choice){
     const pre=await (resume?call('preflight',{action,input}):call('preview_official',input));
     if(id!==formVersion||!$('editor').open)return;
     showPlan(pre,action,input);
-    if(pre.registration)$('purpose').textContent='首次拉起将同时登记项目并发布，不新增公网域名。';
-    if(!resume&&serviceState(key).links.length)$('purpose').textContent+=' 只读关联的服务保持不变。';
-    if(plan){
-      plan.environment=env;
-      $('confirm').textContent=resume?'确认启动':'确认拉起';
+    if(!plan)return;
+    if(!resume){
+      const {launchNote,links}=serviceState(key);
+      if(launchNote){
+        $('purpose').textContent=(pre.registration?'首次拉起将同时登记项目。':'')+launchNote+
+          '启动后通过 OIS 验证服务，不新增公网端口或域名。';
+      }else if(pre.registration)$('purpose').textContent='首次拉起将同时登记项目并发布，不新增公网域名。';
+      if(links.length)$('purpose').textContent+=' 只读关联的服务保持不变。';
     }
+    plan.environment=env;
+    $('confirm').textContent=resume?'确认启动':'确认拉起';
   }catch(e){
     if(id!==formVersion||e===stale)return;
     $('planView').replaceChildren(node('p','guidance',errorText[e.message]||e.message));

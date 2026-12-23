@@ -112,6 +112,8 @@ def resolve(site, project, revision):
         project=project["project"],
         manifest=project["manifest"],
     )
+    if source.get("official") in ("registry", "chat") and not source.get("github"):
+        release["official"] = source["official"]
     if source.get("official") in ("postgres", "redis") and not source.get("github"):
         release["official"] = source["official"]
         if ref.get("image_ref"):
@@ -252,6 +254,9 @@ def config_for(env, ref, release):
         from providers import data_service
         data_service.validate(slot, release)
         return slot
+    if "local_service" in slot:
+        from providers import official_apps
+        official_apps.validate(slot, release)
     spec = release["spec"]
     if "compose" in spec:
         roll = spec["compose"]
@@ -284,6 +289,11 @@ def config_for(env, ref, release):
                 and 0 < int(conf["container_port"]) <= 65535,
                 "probe_missing",
             )
+        elif unit["provider"] == "oic" and conf.get("local"):
+            from providers import local_oic
+            item = doc["artifacts"][unit["artifact"]]
+            require(item["source"] == "offline", "package_not_approved")
+            local_oic.validate(conf, item["package"], item["version"])
         elif unit["provider"] == "oic" and conf.get("url"):
             item = doc["artifacts"][unit["artifact"]]
             require(item["source"] == "offline", "package_not_approved")
@@ -394,6 +404,15 @@ def action(site, slot, dep, release, name, intent, key):
             row and row["State"]["Running"] and row["Image"] == artifact, "wrong_image"
         )
         probe(conf["url"], slot.get("wait", 12))
+    elif unit["provider"] == "oic" and conf.get("local"):
+        from providers import local_oic, official_apps
+        item = spec["document"]["artifacts"][unit["artifact"]]
+        require(artifact == item["version"], "package_changed")
+        if "local_service" in slot:
+            official_apps.before_action(site, slot, dep, release, intent)
+        local_oic.reconcile(conf, intent, item["package"], artifact)
+        if "local_service" in slot and intent not in ("stop", "undeploy"):
+            official_apps.check_ready(slot)
     elif unit["provider"] == "oic" and conf.get("url"):
         item = spec["document"]["artifacts"][unit["artifact"]]
         oic.reconcile(conf, intent, item["package"], artifact)

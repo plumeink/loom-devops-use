@@ -3,6 +3,8 @@
 import json
 import os
 import re
+import ssl
+from pathlib import Path
 import time
 import urllib.error
 import urllib.request
@@ -61,10 +63,14 @@ def request_json(conf, path, body=None, method=None):
         method=method,
     )
     try:
-        client = urllib.request.build_opener(
-            NoRedirect(), urllib.request.ProxyHandler({})
-        )
-        with client.open(request, timeout=45) as response:
+        handlers = [NoRedirect(), urllib.request.ProxyHandler({})]
+        if "ca_file" in conf:
+            require(conf["url"].startswith("https://") and Path(conf["ca_file"]).is_absolute(),
+                    "invalid_probe_ca")
+            tls = ssl.create_default_context(cafile=conf["ca_file"])
+            handlers.append(urllib.request.HTTPSHandler(context=tls))
+        client = urllib.request.build_opener(*handlers)
+        with client.open(request, timeout=conf.get("timeout_seconds", 45)) as response:
             return json.loads(response.read(4 * 1024 * 1024))
     except urllib.error.HTTPError as error:
         raise Refusal(
