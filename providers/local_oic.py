@@ -91,6 +91,8 @@ def _cli(local, *args, settings=None):
     except OSError:
         raise Refusal("provider_offline") from None
     if result.returncode:
+        if args[0] == "inspect" and _not_installed(result.stderr, args[1]):
+            return None
         # The CLI wraps loopback errors in one generic code. Only this exact
         # negative lookup proves an instance name is free, including stopped apps.
         if args[:2] == ("app", "inspect") and loads(result.stderr).get("error") == {
@@ -101,6 +103,19 @@ def _cli(local, *args, settings=None):
     result = loads(result.stdout)
     require(isinstance(result, dict), "invalid_provider_response")
     return result
+
+
+def _not_installed(raw, package):
+    """Accept only the CLI's exact negative package/bundle lookup."""
+    kind = "bundle" if package.startswith("bundle:") else "package"
+    expected = {
+        "code": "OIC_CLI_ERROR",
+        "message": f'local control: {{"error":"NOT_FOUND: {kind} not installed"}}',
+    }
+    try:
+        return loads(raw).get("error") == expected
+    except (ValueError, TypeError, Refusal):
+        return False
 
 
 def _save(path, record):
@@ -170,7 +185,7 @@ def _reconcile(conf, intent, package, digest):
             "unexpected_host")
 
     def installed():
-        return any(item.get("name") == package for item in call("packages")["apps"])
+        return call("inspect", package) is not None
 
     def check_instance(row):
         require(row["instance_id"] == instance and row["package"] == package

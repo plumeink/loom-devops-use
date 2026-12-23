@@ -34,6 +34,8 @@ class LocalBundle(unittest.TestCase):
                          releases={self.version: self.path}, inputs={},
                          adoption=dict(sha256=self.view["sha256"], revision=self.manager["revision"]))
         self.effects = []
+        self.installed = True
+        self.package_queries = 0
         cli = patch.object(local_bundle, "_cli", side_effect=self.command)
         self.cli = cli.start()
         self.addCleanup(cli.stop)
@@ -44,9 +46,15 @@ class LocalBundle(unittest.TestCase):
             return dict(service="oic", running=True,
                         status=dict(host_id="lab", channel_id="lab"))
         if cmd == "packages":
-            return dict(bundles=[dict(name="bundle:workspace")])
+            self.package_queries += 1
+            return dict(bundles=[])
         if cmd == "inspect":
+            if not self.installed:
+                return None
             return dict(self.view, instances=[dict(self.manager)])
+        if cmd == "install":
+            self.installed = True
+            return dict(installed=True, sha256=self.view["sha256"])
         if cmd == "app":
             action = args[1]
             self.effects.append(action)
@@ -60,6 +68,14 @@ class LocalBundle(unittest.TestCase):
         local_bundle.reconcile(self.conf, "apply", "bundle:workspace", self.version)
         local_bundle.reconcile(self.conf, "probe", "bundle:workspace", self.version)
         self.assertEqual(self.effects, [])
+        self.assertEqual(len(list(Path(self.local["state_dir"]).glob("*.json"))), 1)
+
+    def test_install_uses_exact_inspect_absence_without_package_listing(self):
+        self.installed = False
+        self.conf.pop("adoption")
+        local_bundle.reconcile(self.conf, "apply", "bundle:workspace", self.version)
+        self.assertEqual(self.effects, [])
+        self.assertEqual(self.package_queries, 0)
         self.assertEqual(len(list(Path(self.local["state_dir"]).glob("*.json"))), 1)
 
     def test_adoption_rejects_revision_mismatch(self):

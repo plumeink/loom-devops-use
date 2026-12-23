@@ -26,6 +26,8 @@ class LocalOIC(unittest.TestCase):
         self.view, self.row, self.effects = None, None, []
         self.host = dict(host_id="lab", channel_id="lab", connected=True)
         self.override = {}
+        self.exact_absence = True
+        self.package_queries = 0
         self.lost = ""
         self.failed_run = False
         cli = patch.object(local_oic.subprocess, "run", side_effect=self.command)
@@ -56,8 +58,15 @@ class LocalOIC(unittest.TestCase):
         if cmd == "status":
             out = dict(service="oic", running=True, status=self.host)
         elif cmd == "packages":
-            out = dict(apps=[self.view] if self.view else [])
+            self.package_queries += 1
+            out = dict(apps=[], bundles=[])
         elif cmd == "inspect":
+            if self.view is None:
+                message = ("NOT_FOUND: package not installed" if self.exact_absence
+                           else "provider unavailable")
+                error = dict(code="OIC_CLI_ERROR", message=f'local control: {{"error":"{message}"}}')
+                return subprocess.CompletedProcess(
+                    argv, 1, stderr=compact(dict(error=error)).encode())
             out = dict(self.view, instances=[self.row] if self.row else [],
                        references=["reader"] if self.row else [])
             out.update(self.override)
@@ -138,7 +147,30 @@ class LocalOIC(unittest.TestCase):
         self.action("undeploy")
         self.action("undeploy")
         self.assertEqual(self.effects[-3:], ["stop", "remove", "uninstall"])
+        self.assertEqual(self.package_queries, 0)
         self.assertFalse(receipt.exists())
+
+    def test_missing_package_requires_the_exact_cli_negative(self):
+        self.exact_absence = False
+        with self.assertRaisesRegex(Refusal, "^provider_failed$"):
+            self.action()
+        self.assertEqual(self.effects, [])
+        self.assertEqual(self.package_queries, 0)
+
+    def test_exact_negative_lookups_distinguish_packages_from_bundles(self):
+        package = compact(dict(error=dict(
+            code="OIC_CLI_ERROR",
+            message='local control: {"error":"NOT_FOUND: package not installed"}',
+        ))).encode()
+        bundle = compact(dict(error=dict(
+            code="OIC_CLI_ERROR",
+            message='local control: {"error":"NOT_FOUND: bundle not installed"}',
+        ))).encode()
+        self.assertTrue(local_oic._not_installed(package, "registry"))
+        self.assertTrue(local_oic._not_installed(bundle, "bundle:workspace"))
+        self.assertFalse(local_oic._not_installed(package, "bundle:workspace"))
+        self.assertFalse(local_oic._not_installed(bundle, "registry"))
+        self.assertFalse(local_oic._not_installed(b"diagnostic", "registry"))
 
     def test_foreign_or_modified_instance_denies_even_stop(self):
         self.action()

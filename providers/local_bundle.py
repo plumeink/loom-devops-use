@@ -77,7 +77,7 @@ def _reconcile(conf, intent, package, digest):
             "unexpected_host")
 
     def installed():
-        return any(item.get("name") == package for item in call("packages").get("bundles", []))
+        return call("inspect", package) is not None
 
     def package_rows(view):
         rows = view.get("packages")
