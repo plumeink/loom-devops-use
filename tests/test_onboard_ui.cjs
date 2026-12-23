@@ -52,7 +52,9 @@ async function mockSite(page) {
       return reply({items, choices});
     }
     if (action === 'status') {
-      return reply(input.target.deployment ? deployed : environments.get(input.target.environment));
+      return reply(input.target.deployment ? {...deployed, release_id:'release-demo', ingress_revision:1,
+        ingress_status:'verified',routes:[{ingress_id:'entry',domain,path:'/',public_check:'passed',url:'https://'+domain+'/'}]}
+        : environments.get(input.target.environment));
     }
     if (action === 'preview_github') {
       if (input.domain === 'taken.example.com') return reply({error: 'domain_conflict'}, 409);
@@ -65,7 +67,8 @@ async function mockSite(page) {
     if (action === 'get_operation') {
       published = true;
       environments.set(base.environment, {...base, used: 1, remaining: 7});
-      return reply({...job, status: 'succeeded', ingress_status: 'pending'});
+      return reply({...job, status: 'succeeded', ingress_status: 'pending', actual:'release-demo',
+        ingress_revision:1, ingress:[{ingress_id:'entry',domain,path:'/',public_check:'pending'}]});
     }
     if (action === 'configure_environment') {
       const {environment, purpose, capacity, paused, expected_revision} = input;
@@ -158,6 +161,8 @@ async function run(page, scenario) {
     await el('record').getByText(/公网地址仍在验证/).waitFor();
     assert.deepEqual(inputs('get_operation')[0], {operation_id: job.operation_id});
     assert.equal(await el('record').locator('a').count(), 0);
+    await el('record').locator('a[href="https://' + domain + '/"]').waitFor();
+    assert.equal(inputs('publish_github').length, 1);
     await el('record').getByText('查看运行情况').click();
     await el('change').click();
     assert.equal(await field('repository').inputValue(), repo.repository);

@@ -771,6 +771,41 @@ function summary(d){
   if(d.pending?.length)root.append(valueBox('进行中的操作',node('div','',...d.pending.map(id=>button(id,()=>operation({operation_id:id}),'resource')))));
 }
 let poll;
+function accessLinks(box,data,routes){
+  box.replaceChildren();
+  const links=node('div','links');
+  for(const route of routes){
+    const url=urlFor(data,route,route);
+    if(url)links.append(link(url,url));
+  }
+  if(links.childElementCount)box.append(valueBox('已验证的访问地址',links));
+  box.hidden=!links.childElementCount;
+}
+function watchAccess(receipt,box,hint){
+  // The operation is an immutable receipt. Only refresh this exact release
+  // and route revision, and stop when the operator leaves the record.
+  const id=panel,deadline=Date.now()+90000;
+  const visible=()=>id===panel&&$('drawer').open&&hint.isConnected;
+  async function observe(){
+    if(!visible())return;
+    const live=await call('status',{target:{deployment:receipt.deployment}});
+    if(!visible())return;
+    if(live.state!=='running'||live.release_id!==receipt.actual||
+       live.ingress_revision!==receipt.ingress_revision){
+      hint.textContent='服务状态或配置已有变化，请查看最新运行情况。';
+      return;
+    }
+    const routes=(live.routes||[]).filter(r=>receipt.ingress.some(i=>i.ingress_id===r.ingress_id&&i.domain===r.domain));
+    accessLinks(box,live,routes);
+    if(live.ingress_status==='verified'&&!box.hidden){
+      cache.delete(receipt.deployment);dirty=true;
+      hint.textContent='公网验证通过，可以直接打开服务。';
+    }else if(Date.now()<deadline&&live.ingress_status==='pending'){
+      poll=setTimeout(safe(observe),5000);
+    }else hint.textContent='公网验证尚未通过，请到域名与访问查看原因。';
+  }
+  poll=setTimeout(safe(observe),2500);
+}
 function progress(data){
   clearTimeout(poll);
   result(data);
@@ -786,15 +821,16 @@ function progress(data){
     data.status==='unknown'?'执行结果尚未核实。先查询原操作，请勿重复提交。':
     running?'正在自动查询进度。关闭面板后，可在操作记录中继续查看。':
     data.ingress_status==='pending'?'服务变更已受理，公网地址仍在验证。请到域名与访问查看。':'';
-  if(message)box.append(node('p','guidance',message));
-  if(data.status==='succeeded'&&data.deployed!==false){
-    const links=node('div','links');
-    // Operation receipts carry the public checks on each ingress item.
-    for(const route of routesFor(data)){
-      const url=urlFor(data,route,route);
-      if(url)links.append(link(url,url));
+  const hint=node('p','guidance',message);
+  if(message)box.append(hint);
+  if(data.status==='succeeded'&&data.deployed!==false&&data.action!=='undeploy'){
+    const access=node('div');
+    box.append(access);
+    accessLinks(access,data,routesFor(data));
+    if(data.ingress_status==='pending'&&data.deployment&&data.actual&&data.ingress?.length){
+      hint.textContent='服务已运行，公网地址仍在验证。通过后将在这里显示访问链接。';
+      watchAccess(data,access,hint);
     }
-    if(links.childElementCount)box.append(valueBox('已验证的访问地址',links));
   }
   box.append(pairs({'项目':data.project,'环境':data.environment,'操作人':data.actor,'受理时间':formatTime(data.created),
     '完成时间':data.finished&&formatTime(data.finished),'说明':errorText[data.code]||data.code}));

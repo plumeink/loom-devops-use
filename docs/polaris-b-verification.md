@@ -2,6 +2,17 @@
 
 2026-12-23 在一台已接入的公网节点和一套独立的 B 区管理器上实测。首批服务包含 [RA WebUI](https://ra-b.canfuu.com/webui/)、[OIS 发现入口](https://ois-b.canfuu.com/.well-known/loom-oi)、[DevOps 管理台](https://devops-b.canfuu.com/) 和 [验收页面](https://devops-check.canfuu.com/)。管理器进程仅监听宿主机回环，管理台通过专用套接字代理管理 API。公网访问管理数据需要站点令牌，PostgreSQL 和 Redis 均未对公网开放。没有修改根域、原 SSH 服务和 A 区部署。测试服务返回实例标记用于观察负载。
 
+## GitHub 项目接入与运行环境
+
+管理台验收使用 B 区已授权的独立 Docker 内部网络，每个服务独占一条桥。界面新建逻辑环境 `preview-b`，容量为 2，共享 `polaris-b` 主机的 6 个位置。域名分配范围为 `*-b.canfuu.com`，原有业务地址保留。部署已登记服务无需重新导入仓库。
+
+在公网管理台选择「从 GitHub 部署」，使用 [MDN 示例仓库](https://github.com/mdn/beginner-html-site-styled/tree/ce5b1ceef4a83bd7fcb69571a0c8bfbc2e7b4129)、环境 `preview-b` 和 [git-demo-b.canfuu.com](https://git-demo-b.canfuu.com/)。未填写项目名、端口、镜像或部署清单。预览固定到提交 `ce5b1ceef4a83bd7fcb69571a0c8bfbc2e7b4129`，确认后得到操作 `op-8c9fd6307515461ca8e572f8f687699c`。
+
+- 两个副本在同一条独立内部桥上通过健康检查，未发布宿主机端口。该桥只有这两个副本和网关。
+- 首次签发证书时记录 `tls_not_ready`，随后后台自动验证 DNS、TLS 和业务响应。原操作回执保留当时的等待状态。操作详情依据对应版本的最新检查提供访问链接。
+- 通过常规 DNS 和指定公网节点各读取一次 HTTPS 首页，均为 200，文件摘要与固定源码快照一致。现场保留的 RA、OIS、管理台和原公网测试页均通过业务探测。
+- 线上样本覆盖静态 HTML。Dockerfile 的识别和限制另有本地测试，不能由此推断任意仓库都能直接运行。
+
 ## 现场拓扑
 
 - 公网客户端通过正常解析访问 151 上的 Caddy。HTTP 返回 308 跳转 HTTPS。Caddy 收到已准入域名的请求后，转到 FRPS 在本机回环监听的业务端口。
