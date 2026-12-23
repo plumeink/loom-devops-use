@@ -1,281 +1,113 @@
 <!doctype html>
-<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<title>Loom DevOps · 部署管理</title>
-<style>
-*{box-sizing:border-box}body{background:#f4f6f6;color:#18272c;margin:0;font:15px/1.6 system-ui,sans-serif}main,header{max-width:1140px;margin:auto;padding:24px 4vw}header,form,nav{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header b{margin-right:auto;font-size:19px}header{border-bottom:1px solid #d7e2e2}h1{font-size:28px;margin:0}h2{font-size:17px;margin:0 0 12px}section{background:white;border:1px solid #dce4e5;border-radius:14px;padding:20px;min-width:0}input,button,select,textarea{padding:9px 13px;border:1px solid #cad7d9;background:white;font:inherit;border-radius:8px;color:inherit;max-width:100%}button{cursor:pointer;font-weight:550}button:hover{background:#eef4f4}button.main{background:#105d53;color:white;border-color:#105d53}button:disabled{opacity:.5;cursor:default}nav{margin:12px 0}p,small{color:#56696f}.grid{display:grid;grid-template-columns:minmax(230px,1fr) minmax(0,2fr);gap:16px;margin:22px 0}#list button{width:100%;text-align:left;margin-bottom:6px;overflow-wrap:anywhere}#list button span{display:block;color:#597376;font-size:13px}pre,textarea{font:13px/1.7 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:445px;overflow:auto}textarea{width:100%;resize:vertical;margin-top:12px}#summary{color:#13554e}#result{background:#f4f7f7;border-radius:8px;padding:12px}#confirm{color:#952b14;border-color:#ca8b72}#message{min-height:22px;margin:0}#message[data-error]{color:#9b341d}@media(max-width:720px){.grid{grid-template-columns:1fr}header{gap:8px}}
-[hidden]{display:none!important}
-label,input,form,select{min-width:0}
-header form{flex:1 1 240px;justify-content:flex-end}
-header input{flex:1;max-width:280px}
-#network{margin:0 0 16px}
-#network>div:first-child,.route,.route nav,.fields{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-#network>div:first-child{justify-content:space-between}
-#network h2,#network p{margin:0}
-#networkIntro{margin:4px 0 12px!important}
-#routes,#summary,#list,#networkIntro,#editTitle{overflow-wrap:anywhere}
-.route{border-top:1px solid #e3ebeb;padding:14px 0}
-.route nav{margin:0 0 0 auto}
-.route>div{min-width:0;flex:1 1 290px}
-.route a,.route strong{font-weight:600;color:#105d53}
-.route small{display:block;margin-top:4px}
-.route .danger{color:#952b14}
-.tag{font-size:13px;border-radius:6px;background:#ebf4f2;color:#105d53;margin:2px 4px 2px 0;display:inline-block;padding:3px 8px;max-width:100%}
-.route strong+div{margin-top:4px}
-#ingressForm{padding-top:16px;border-top:1px solid #e3ebeb;align-items:flex-end}
-#ingressForm label,.fields label{display:flex;flex-direction:column;gap:5px}
-#ingressForm label,#publishField{flex:1 1 215px}
-#ingressForm button{align-self:end}
-#editTitle{flex-basis:100%;font-weight:600}
-.fields{align-items:flex-end}
-#args{max-width:100%}
-@media(max-width:530px){header form{order:3;flex-basis:100%}header input{max-width:none}.fields label{width:100%}.route nav{margin-left:0}section{padding:15px}}
-</style>
-<header><b>Loom DevOps</b><form id="login"><input type="password" autocomplete="off" aria-label="管理凭据" placeholder="本次管理凭据" required><button class="main">连接</button></form><button id="logout">断开</button></header>
-<main><h1>部署管理</h1><p id="message" aria-live="polite">输入站点签发的管理凭据，仅在此页内存中使用。</p>
-<div class="grid"><section><h2>资源</h2><form id="search"><input placeholder="搜索域名、名称或引用" aria-label="搜索" style="width:100%"></form><nav><button id="reload">刷新</button><button id="next" disabled>下一页</button></nav><div id="list"></div></section>
-<section><h2 id="summary">选择项目、环境或部署</h2>
-<nav><button id="status">状态</button><button id="history">发布与操作</button><button id="health">检查健康</button><button id="updates">检查更新</button></nav>
-<pre id="result">连接后显示已授权的资源和操作记录。</pre><button id="progress" disabled>刷新操作进度</button></section></div>
-<section id="network" aria-labelledby="networkTitle">
-<div><h2 id="networkTitle">网络与入口</h2><button id="networkRefresh" hidden>刷新入口</button></div>
-<p id="networkIntro">按域名搜索部署，或选择环境查看获准使用的域名、节点和线路。</p>
-<div id="routes"></div>
-<form id="ingressForm" hidden>
-<div id="editTitle">新增入口</div>
-<label>域名<input id="routeDomain" placeholder="music.example.com" required autocomplete="off" spellcheck="false"></label>
-<label>服务端点<input id="routeEndpoint" placeholder="留空使用默认端点" autocomplete="off" spellcheck="false"></label>
-<label>路径<input id="routePath" value="/" required autocomplete="off" spellcheck="false"></label>
-<button type="submit" id="prepareRoute">填入变更计划</button><button type="button" id="cancelRoute" hidden>取消</button>
-</form>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <title>Loom DevOps · 服务管理</title>
+  <style>/* theme.css */</style>
+</head>
+<body>
+<!-- symbols.svg -->
+<section id="welcome" class="grid-paper">
+  <div class="brand"><svg class="logo" aria-hidden="true"><use href="#loom-knot"/></svg>Loom <span>DevOps</span></div>
+  <form id="login">
+    <svg class="splash" aria-hidden="true" viewBox="0 0 440 192"><use href="#island"/></svg>
+    <h1>连接管理台</h1>
+    <div class="site"><i data-icon="link"></i><span class="host"></span></div>
+    <label for="credential">管理凭据</label>
+    <div class="entry"><i data-icon="key"></i><input id="credential" type="password" required placeholder="输入站点签发的凭据" autocomplete="off" spellcheck="false"></div>
+    <button class="primary">连接站点 <i data-icon="arrow"></i></button>
+    <p class="hint"><i data-icon="shield"></i>凭据仅在当前页面有效，断开即清除</p>
+  </form>
 </section>
-<section><h2>计划变更</h2>
-<div class="fields">
-<label>变更类型<select id="action" aria-label="变更类型"></select></label>
-<label id="publishField">发布域名（可选）<input id="publishDomain" placeholder="新建时留空保持私有，升级时保留原入口" autocomplete="off" spellcheck="false"></label>
+<div id="app" hidden>
+  <button id="scrim" aria-label="关闭导航" tabindex="-1"></button>
+  <aside id="sidebar" aria-label="主导航">
+    <div class="brand"><svg class="logo" aria-hidden="true"><use href="#loom-knot"/></svg>Loom <span>DevOps</span></div>
+    <label class="env"><i data-icon="stack"></i><select aria-label="切换环境" id="envSelect"></select><i data-icon="sort"></i></label>
+    <nav id="menu">
+      <small>工作台</small>
+      <button data-page="overview"><i data-icon="grid"></i>运行概览</button>
+      <button data-page="deployment"><i data-icon="box"></i>服务部署<span id="depCount"></span></button>
+      <button data-page="network"><i data-icon="flow"></i>网络入口</button>
+      <button data-page="activity"><i data-icon="clock"></i>操作记录</button>
+      <small>资源管理</small>
+      <button data-page="project"><i data-icon="folder"></i>项目</button>
+      <button data-page="environment"><i data-icon="server"></i>环境</button>
+    </nav>
+    <div class="site-info"><div class="dot"></div><div>站点已连接<small class="host"></small></div><button class="icon" id="logout" title="断开连接" aria-label="断开连接"><i data-icon="logout"></i></button></div>
+  </aside>
+  <main>
+    <header class="top">
+      <button id="toggle" class="icon" aria-label="切换导航" aria-controls="sidebar"><i data-icon="panel"></i></button>
+      <div class="crumb"><span id="envName"></span><i data-icon="right"></i><b id="crumbTitle"></b></div>
+      <form id="search" role="search"><i data-icon="search"></i><input type="search" placeholder="搜索服务、域名或项目" aria-label="搜索" autocomplete="off"><kbd>Ctrl K</kbd></form>
+      <button class="icon" id="theme" title="切换深浅外观" aria-label="切换深浅外观"><i data-icon="moon"></i></button>
+    </header>
+    <div class="content">
+      <div class="heading">
+        <div><h1 id="title">运行概览</h1><div id="subtitle"></div></div>
+        <div class="tools"><button class="normal" id="reload" aria-label="刷新" title="刷新"><i data-icon="refresh"></i><span>刷新</span></button>
+        <button id="create" class="primary"><i data-icon="plus"></i><span>新建部署</span></button></div>
+      </div>
+      <div id="error" hidden role="alert"></div>
+      <section id="topology" class="surface" hidden>
+        <div class="sectionHead">
+          <h2>服务链路</h2>
+          <label class="select"><select id="flowSelect" aria-label="切换服务链路"></select><i data-icon="down"></i></label>
+          <span id="flowHealth"></span>
+          <button id="enlarge" class="icon" title="展开链路" aria-label="展开链路"><i data-icon="expand"></i></button>
+        </div>
+        <div id="graph" class="grid-paper"></div>
+      </section>
+      <section class="surface" id="records">
+        <div class="sectionHead"><h2 id="listTitle">服务部署</h2><span id="count"></span><span class="spacer"></span>
+          <label id="filterLabel" class="select"><i data-icon="filter"></i><select id="filter" aria-label="筛选运行状态"><option value="">全部状态</option><option value="running">运行中</option><option value="stopped">已停止</option><option value="attention">需关注</option></select><i data-icon="down"></i></label>
+          <button class="text" id="back" hidden>返回概览<i data-icon="right"></i></button>
+        </div>
+        <div id="list"></div>
+        <button class="text more" id="next" hidden>加载更多<i data-icon="down"></i></button>
+      </section>
+    </div>
+  </main>
 </div>
-<textarea rows="5" id="args" aria-label="预检输入"></textarea>
-<nav><button class="main" id="preview">预检</button><label id="approval" hidden><input id="ack" type="checkbox">已收到站点负责人对这份计划的批准</label><button disabled id="confirm">确认执行这份计划</button></nav>
-<p>先核对上方的目标、影响范围和恢复方案。待审批时由站点负责人单独核准。断线后从原操作查询结果。</p></section></main>
-<script>
-const el=id=>document.getElementById(id), stale=Symbol()
-const actions={publish:'构建并发布',deploy:'安装已有版本',rollback:'回滚',build:'构建候选',set_ingress:'管理服务入口',change_runtime:'启停与扩容',undeploy:'下线',backup:'备份',restore:'恢复',prune:'清理旧制品',set_policy:'设置维护策略',save_project:'登记项目',remove_project:'移除登记'}
-let token='',target={},job=null,plan=null,cursor=null,epoch=0,version=0
-let networkRevision=0,edit=null
-function notice(text,error=false){el('message').textContent=text;el('message').toggleAttribute('data-error',error)}
-function reset(){version++;plan=null;el('confirm').disabled=true;el('approval').hidden=true;el('ack').checked=false}
-function controls(connected){
- for(const id of ['preview','reload','action','args','logout','publishDomain'])el(id).disabled=!connected
- for(const id of ['status','history'])el(id).disabled=!connected||!Object.keys(target).length
- for(const id of ['health','updates'])el(id).disabled=!connected||!target.deployment
- el('search').elements[0].disabled=!connected
-}
-function show(v){el('result').textContent=JSON.stringify(v,null,2)}
-async function call(action,input){
- if(!token)throw Error('请先连接')
- const id=epoch
- let r,data
- try{
-  r=await fetch('/v1/call',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({action,input})})
-  data=await r.json()
- }finally{if(id!==epoch)throw stale}
- if(!r.ok)throw Error(data.error||'请求失败')
- return data
-}
-function safe(fn){return async e=>{e.preventDefault();try{await fn()}catch(err){if(err!==stale)notice(err.message,true)}}}
-for(const [key,name] of Object.entries(actions))el('action').add(new Option(name,key))
-function node(tag,text,css=''){
- const item=document.createElement(tag)
- item.className=css;item.textContent=text;return item
-}
-function editRoute(route=null,replace=false){
- reset()
- edit=route?{route,replace}:null
- el('ingressForm').reset()
- el('editTitle').textContent=route?(replace?'更换域名 · ':'增加别名 · ')+route.domain:'新增入口'
- el('routePath').value=route?.path||'/'
- el('routeEndpoint').value=route?.endpoint||''
- el('cancelRoute').hidden=!route
- if(route)el('routeDomain').focus()
-}
-function clearNetwork(){
- networkRevision=0
- el('routes').replaceChildren()
- el('networkRefresh').hidden=el('ingressForm').hidden=true
- el('networkIntro').textContent='按域名搜索部署，或选择环境查看获准使用的域名、节点和线路。'
- editRoute()
-}
-function routeDraft(changes){
- if(!target.deployment)throw Error('请先选择部署')
- el('action').value='set_ingress';example()
- el('args').value=JSON.stringify({...target,expected_revision:networkRevision,...changes},null,2)
- editRoute()
- notice('已填入变更草案。请预检并核对地址、影响范围和回退方式。')
- el('args').focus()
-}
-function withdrawal(route){return {ingress_id:route.ingress_id,fallback:'deny'}}
-function evidence(c){
- const labels={passed:'通过',pending:'待验证',not_checked:'未检查',true:'通过',false:'未通过'}
- const check=(title,value)=>value==null?'':title+' '+(labels[value]||value)
- const failure=({dns_not_ready:'解析尚未就绪',tls_not_ready:'证书尚未就绪',business_not_ready:'业务响应尚未通过',
-   wrong_route:'命中其他入口',auth_not_enforced:'访问控制未生效',network_unavailable:'网络不可用'})[c.code]||c.code
- return [c.edge,c.sample!==c.domain&&c.sample,check('DNS',c.dns),check('TLS',c.tls),check('业务',c.business),failure].filter(Boolean).join(' · ')
-}
-function showRoute(r,checks,receipt){
- const row=node('div','','route'),info=node('div',''),nav=node('nav','')
- const name=r.domain+r.path
- if(!r.deny&&receipt?.public_check==='passed'&&/^[a-z0-9.-]+$/.test(r.domain)&&r.path.startsWith('/')){
-   const link=node('a','https://'+name)
-   link.href='https://'+name;link.target='_blank';link.rel='noopener noreferrer'
-   info.append(link)
- }else info.append(node('strong',name+(r.deny?' · 拒绝回落':'')))
- if(!r.deny){
-   const access=r.access==='authenticated'?'需要认证':'公开'
-   const strategy=({failover:'主备',single:'单节点',active_active:'多节点'})[r.strategy]||r.strategy
-   const groups=r.backends.map(b=>b.group+' '+b.weight+'%').join(' / ')
-   info.append(node('small',[r.endpoint,access,strategy+' '+r.edges.join(r.strategy==='failover'?' → ':' / '),groups].join(' · ')))
-   if(receipt?.tunnels?.length||receipt?.members?.length)info.append(node('small',[receipt.tunnels?.join(' / '),receipt.members?.join(' + ')].filter(Boolean).join(' → ')))
-   const state=checks.filter(c=>c.domain===r.domain&&(!c.path||c.path===r.path))
-   if(state.length)info.append(node('small',state.map(evidence).join(' / ')))
-   else info.append(node('small','暂无公网验证记录'))
-   for(const [title,run] of [
-     ['增加别名',()=>editRoute(r)],['更换域名',()=>editRoute(r,true)],
-     ['撤下',()=>routeDraft({remove:[withdrawal(r)]})]
-   ]){
-     const button=node('button',title,title==='撤下'?'danger':'')
-     button.onclick=safe(run);nav.append(button)
-   }
- }else info.append(node('small','已保留拒绝规则。恢复上层路由须单独预检和授权。'))
- row.append(info,nav);el('routes').append(row)
-}
-function showNetwork(data){
- clearNetwork()
- if(target.deployment&&data.deployment===target.deployment){
-   const routes=data.ingress||[],checks=Array.isArray(data.public_checks)?data.public_checks:[]
-   networkRevision=data.ingress_revision||0
-   const state=({pending:'等待公网验证',verified:'公网验证通过',local_only:'仅本地',disabled:'入口已停用',unknown:'需核对现场'})[data.ingress_status]
-   const observed=data.ingress_observed_at&&'最近检查 '+new Date(data.ingress_observed_at).toLocaleString()
-   el('networkIntro').textContent=[target.deployment,'入口修订 '+networkRevision,routes.filter(r=>!r.deny).length+' 个入口',state,observed].filter(Boolean).join(' · ')+'。变更完成后刷新查看实际状态。'
-   el('networkRefresh').hidden=el('ingressForm').hidden=false
-   for(const row of routes)showRoute(row,checks,data.routes?.find(p=>p.ingress_id===row.ingress_id))
- }else if(target.environment){
-   el('networkIntro').textContent=data.network?'当前环境获准使用的网络资源':'当前环境未配置可见的网络资源'
-   for(const [k,title] of Object.entries({zones:'域名区域',edges:'公网节点',tunnels:'穿透线路',endpoints:'服务端点'})){
-     const values=data.network?.[k]||[]
-     if(!values.length)continue
-     const box=node('div',''),items=node('div','')
-     box.append(node('strong',title),items)
-     for(const v of values)items.append(node('span',v,'tag'))
-     const row=node('div','','route');row.append(box);el('routes').append(row)
-   }
- }
-}
-el('ingressForm').onsubmit=safe(()=>{
- const item={domain:el('routeDomain').value.trim(),path:el('routePath').value.trim()}
- const endpoint=el('routeEndpoint').value.trim()
- if(endpoint)item.endpoint=endpoint
- if(edit){
-   item.access=edit.route.access
-   if(endpoint===edit.route.endpoint)item.backends=edit.route.backends
- }
- const changes={add:[item]}
- if(edit?.replace)changes.remove=[withdrawal(edit.route)]
- routeDraft(changes)
-})
-el('ingressForm').oninput=reset
-el('cancelRoute').onclick=()=>editRoute()
-el('networkRefresh').onclick=safe(()=>select())
-el('publishDomain').oninput=reset
-function example(){
- reset()
- el('publishField').hidden=!['publish','deploy'].includes(el('action').value)
- el('publishDomain').value=''
- const p=target.project||'',t=target.deployment?target:{deployment:''}
- const destination=target.deployment?target:{project:p,environment:target.environment||'',name:''}
- const d={build:{project:p,revision:''},publish:{...destination,revision:''},deploy:{...destination,release_id:''},rollback:{...t,release_id:''},set_ingress:{...t,add:[{domain:''}]},change_runtime:{...t,intent:'restart'},backup:{...t,data:''},restore:{...t,data:'',destination:'new',backup_id:''},set_policy:{...t,expected_revision:0,changes:{on_failure:'pause'}},save_project:{mode:'create',project:'',source:''},remove_project:{project:p,expected_revision:1}}
- el('args').value=JSON.stringify(d[el('action').value]||t,null,2)
-}
-function progress(data){show(data);job=data.operation_id?{operation_id:data.operation_id}:data.plan_ref?{plan_ref:data.plan_ref}:null;el('progress').disabled=!job}
-async function operation(ref){
- reset()
- const id=version,data=await call('get_operation',ref)
- if(id===version)progress(data)
-}
-async function select(action='status'){
- reset()
- if(['healthcheck','check_updates'].includes(action)&&!target.deployment)throw Error('请先选择部署')
- const id=version,data=await call(action,['history','status'].includes(action)?{target}:target)
- if(id!==version)return
- progress(data)
- if(action==='status')showNetwork(data)
- if(data.items)for(const op of data.items)if(op.operation_id){const btn=document.createElement('button');btn.textContent=op.action+' · '+op.status;btn.onclick=safe(()=>operation({operation_id:op.operation_id}));el('result').append(btn)}
-}
-async function load(more=false){
- reset()
- const id=version,q=el('search').elements[0].value
- const res=await call('discover',{...(q?{query:q}:{}),...(more?{cursor}:{})})
- if(id!==version)return
- controls(true)
- cursor=res.cursor;el('next').disabled=!cursor;el('list').replaceChildren()
- notice('已连接 · 本页 '+res.items.length+' 项')
- for(const row of res.items){
- const btn=document.createElement('button'),meta=document.createElement('span')
- btn.textContent=row.name||row[row.kind];meta.textContent=({project:'项目',environment:'环境',deployment:'部署'})[row.kind]+' '+(row.health||'');btn.append(meta)
- for(const host of row.domains||[])btn.append(node('span',host))
- btn.onclick=safe(async()=>{target={[row.kind]:row[row.kind]};clearNetwork();controls(true);el('summary').textContent=row.name||row[row.kind];el('result').textContent='';job=null;el('progress').disabled=true;example();await select()})
- el('list').append(btn)
- }
-}
-function clear(){
- epoch++;token='';target={};cursor=null;job=null
- el('login').reset();el('search').reset();el('action').selectedIndex=0
- el('next').disabled=el('progress').disabled=true
- el('list').replaceChildren();el('result').textContent='';el('summary').textContent='选择项目、环境或部署'
- clearNetwork();controls(false);example();notice('已断开')
-}
-el('login').onsubmit=safe(async()=>{
- const next=el('login').elements[0].value
- clear();token=next;notice('正在连接…')
- try{await load()}catch(err){if(err!==stale)clear();throw err}
-})
-el('logout').onclick=clear;el('search').onsubmit=safe(load);el('reload').onclick=safe(load);el('next').onclick=safe(()=>load(true))
-el('search').oninput=()=>{cursor=null;el('next').disabled=true}
-for(const [id,action] of Object.entries({status:'status',history:'history',health:'healthcheck',updates:'check_updates'}))el(id).onclick=safe(()=>select(action))
-el('action').onchange=example;el('args').oninput=reset;controls(false);example()
-el('progress').onclick=safe(()=>operation(job))
-function review(p){
- plan=p;el('approval').hidden=!p.pending;el('ack').checked=false;el('confirm').disabled=p.pending
-}
-el('ack').onchange=()=>{el('confirm').disabled=!plan||!el('ack').checked}
-el('preview').onclick=safe(async()=>{
- reset()
- const id=version,action=el('action').value,input=JSON.parse(el('args').value)
- const domain=el('publishDomain').value.trim()
- if(domain&&['publish','deploy'].includes(action)){
-   if('ingress' in input)throw Error('请在发布域名与预检输入的 ingress 中选择一处填写。')
-   input.ingress=[{domain}]
- }
- const pre=await call('preflight',{action,input})
- if(id!==version)return
- progress(pre)
- if(pre.state==='ready'&&pre.plan_ref&&['approved','pending'].includes(pre.approval)){
-  review({action,ref:pre.plan_ref,pending:pre.approval==='pending'})
- }
- notice('预检 '+pre.state+' · '+(pre.approval||pre.code||''))
- el('result').scrollIntoView({block:'nearest'})
-})
-el('confirm').onclick=safe(async()=>{
- const p=plan
- if(!p||(p.pending&&!el('ack').checked))return
- reset()
- const id=version
- try{
-  const data=await call(p.action,{plan_ref:p.ref,confirm:true})
-  if(id!==version)return
-  progress(data);notice('已受理，按操作号刷新进度')
- }catch(err){
-  if(id!==version||err===stale)return
-  if(err.message==='approval_required'){review(p);notice('尚未收到站点批准，请保留这份计划。',true);return}
-  notice(err.message+'。请先刷新原计划的操作进度。',true)
- }
-})
-</script></html>
+<dialog id="expanded" aria-label="服务链路"></dialog>
+<dialog id="drawer" aria-labelledby="summary" class="drawer">
+  <header><div id="resourceIcon"></div><div class="grow"><small id="kind"></small><h2 id="summary"></h2></div><button class="icon close" aria-label="关闭详情"><i data-icon="x"></i></button></header>
+  <nav class="tabs"><button id="status">概况</button><button id="networkTab">网络入口</button><button id="history">操作记录</button></nav>
+  <div class="scroll">
+    <div id="details"></div>
+    <div id="network" hidden>
+      <div class="bar"><h3>网络与入口</h3><button id="networkRefresh" class="icon" aria-label="刷新入口"><i data-icon="refresh"></i></button></div>
+      <p id="networkIntro"></p>
+      <div id="routes"></div>
+      <form id="ingressForm" hidden>
+        <h3 id="editTitle">新增入口</h3>
+        <label>域名<input id="routeDomain" placeholder="music.example.com" required autocomplete="off" spellcheck="false"></label>
+        <div class="pair"><label>服务端点<input id="routeEndpoint" placeholder="默认端点" autocomplete="off"></label><label>路径<input id="routePath" value="/" required autocomplete="off"></label></div>
+        <div class="bar"><button id="prepareRoute" class="normal" type="submit">生成变更草案<i data-icon="arrow"></i></button><button class="text" type="button" id="cancelRoute" hidden>取消</button></div>
+      </form>
+    </div>
+    <div id="record"></div>
+    <button id="progress" class="normal" hidden><i data-icon="refresh"></i>刷新操作进度</button>
+    <details class="raw"><summary>原始响应</summary><pre id="result"></pre></details>
+  </div>
+  <footer><button id="health" class="normal"><i data-icon="pulse"></i>检查健康</button><button id="updates" class="normal">检查更新</button><span class="spacer"></span><button id="change" class="primary">计划变更<i data-icon="arrow"></i></button></footer>
+</dialog>
+<dialog id="editor" aria-labelledby="changeTitle">
+  <header><div class="grow"><small id="changeScope"></small><h2 id="changeTitle">计划变更</h2></div><button class="icon close" aria-label="关闭变更"><i data-icon="x"></i></button></header>
+  <div class="scroll">
+    <label>变更类型<select id="action"></select></label>
+    <div id="fields"></div>
+    <label id="publishField">发布域名（可选）<input id="publishDomain" placeholder="留空保留现有入口，新建时默认私有" autocomplete="off" spellcheck="false"></label>
+    <details id="advanced" class="raw"><summary>高级参数 · JSON</summary><textarea rows="7" aria-label="预检输入" id="args" spellcheck="false"></textarea></details>
+    <div id="planView"></div>
+    <label id="approval" hidden><input type="checkbox" id="ack">已收到站点负责人对这份计划的批准</label>
+  </div>
+  <footer><button id="preview" class="normal"><i data-icon="shield"></i>预检</button><span class="spacer"></span><button id="track" class="normal" hidden>查询原计划</button><button id="confirm" class="primary" disabled>确认执行</button></footer>
+</dialog>
+<div id="message" role="status" aria-live="polite" hidden></div>
+<script>/* app.js */</script>
+</body>
+</html>

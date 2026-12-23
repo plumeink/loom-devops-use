@@ -21,7 +21,9 @@ def archive(paths, out, prefix=""):
             info = ZipInfo(path.removeprefix(prefix))
             info.create_system = 3
             info.external_attr = 0o100644 << 16
-            body = source.read_bytes().replace(b"\r\n", b"\n")
+            body = source.read_bytes()
+            if source.suffix in {".py", ".txt", ".json", ".yaml", ".html", ".css", ".js", ".svg"}:
+                body = body.replace(b"\r\n", b"\n")
             if path.endswith(".py"):
                 compile(body, path, "exec")
             package.writestr(info, body)
@@ -59,6 +61,12 @@ def build(output):
         "providers/runtime.py",
         "providers/oic.py",
         "web/index.html",
+        "web/page.py",
+        "web/theme.css",
+        "web/app.js",
+        "web/symbols.svg",
+        "web/fonts/inter.woff2",
+        "web/fonts/inter-OFL.txt",
         "web/server.py",
         "sdk/manifest.py",
         "sdk/contract.py",

@@ -26,14 +26,42 @@ async function run(page) {
     assert.equal(reply.status(), status, key);
     return reply.json();
   }
-  async function shown(key, value) {
-    await page.waitForFunction(([key, value]) => {
+  async function shown(key, value, selector = '#result') {
+    await page.waitForFunction(([key, value, selector]) => {
       try {
-        return JSON.parse(document.querySelector('#result').firstChild.textContent)[key] === value;
+        return JSON.parse(document.querySelector(selector).textContent)[key] === value;
       } catch {
         return false;
       }
-    }, [key, value]);
+    }, [key, value, selector]);
+  }
+  async function closeDialog(id) {
+    const dialog = el(id);
+    if (await dialog.isVisible()) {
+      await dialog.locator('.close').click();
+      await dialog.waitFor({state: 'hidden'});
+    }
+  }
+  async function navigation() {
+    if (page.viewportSize().width === 390) await el('toggle').click();
+  }
+  async function resourceList(kind) {
+    await navigation();
+    await el('menu').locator(`[data-page="${kind}"]`).click();
+    await el('search').locator('input').waitFor();
+  }
+  async function select(name) {
+    const row = el('list').getByRole('button').filter({hasText: name});
+    await action('status', () => row.click());
+    await el('drawer').waitFor();
+  }
+  async function editPublish() {
+    await el('change').click();
+    await el('editor').waitFor();
+    assert.equal(await el('action').inputValue(), 'publish');
+    if (!await el('args').isVisible()) await el('advanced').locator('summary').click();
+    assert.equal(JSON.parse(await el('args').inputValue()).deployment, deployment);
+    await el('args').fill(JSON.stringify({deployment, revision: 'two'}));
   }
   async function connect(actor) {
     await password.fill(credentials[actor] || 'invalid-fixture');
@@ -48,24 +76,36 @@ async function run(page) {
     assert.deepEqual(data.items.map(x => x.kind), ['project', 'environment', 'deployment']);
     assert.equal(data.items[1].environment, 'team');
     await el('list').getByText('primary').waitFor();
-    assert.equal(await el('list').locator('button').count(), 3);
+    assert.equal(await el('list').locator('button').count(), 1);
     assert.doesNotMatch(await el('list').innerText(), /other/);
-    await action('status', () => el('list').getByText('primary').click());
+    await resourceList('project');
+    await el('list').getByText('demo').waitFor();
+    assert.doesNotMatch(await el('list').innerText(), /other/);
+    await resourceList('environment');
+    await el('list').getByText('team').waitFor();
+    assert.doesNotMatch(await el('list').innerText(), /other/);
+    await resourceList('deployment');
+    await select('primary');
     await shown('version', 'one');
-    assert.equal(JSON.parse(await el('args').inputValue()).deployment, deployment);
-    await el('args').fill(JSON.stringify({ deployment, revision: 'two' }));
+    await editPublish();
   }
   async function preview() {
     const p = await action('preflight', () => el('preview').click());
-    await shown('state', p.state);
+    await shown('state', p.state, '#planView pre');
+    if (p.plan_ref) await shown('plan_ref', p.plan_ref, '#planView pre');
     return p;
   }
   async function logout() {
+    await closeDialog('editor');
+    await closeDialog('drawer');
+    await navigation();
     await el('logout').click();
+    await password.waitFor();
     assert.equal(await password.inputValue(), '');
     assert.equal(await search.inputValue(), '');
     assert.equal(await el('list').locator('button').count(), 0);
-    assert.equal(await el('result').innerText(), '');
+    assert.equal(await el('result').textContent(), '');
+    assert.equal(await el('planView').textContent(), '');
     for (const key of ['preview', 'status', 'history', 'confirm', 'next', 'progress']) {
       assert.ok(await el(key).isDisabled(), key);
     }
@@ -83,6 +123,8 @@ async function run(page) {
   const denied = await preview();
   assert.equal(denied.code, 'read_only');
   assert.ok(!denied.plan_ref && await el('confirm').isDisabled());
+  await closeDialog('editor');
+  await closeDialog('drawer');
   await search.fill('test query');
   await logout();
 
@@ -96,7 +138,7 @@ async function run(page) {
   assert.equal(refusal.error, 'approval_required');
   await message.filter({hasText: '尚未收到站点批准'}).waitFor();
   assert.ok(await el('confirm').isDisabled());
-  assert.equal(JSON.parse(await el('result').textContent()).plan_ref, pending.plan_ref);
+  assert.equal(JSON.parse(await page.locator('#planView pre').textContent()).plan_ref, pending.plan_ref);
   assert.deepEqual(mutations.pop(), {plan_ref: pending.plan_ref, confirm: true});
   assert.equal(mutations.length, 0);
   await logout();
@@ -112,18 +154,24 @@ async function run(page) {
   assert.ok(await el('confirm').isDisabled());
   await el('args').fill(JSON.stringify({deployment, revision: 'two'}));
   await preview();
-  await action('status', () => el('list').getByText('team').click());
+  await closeDialog('editor');
+  await closeDialog('drawer');
+  await resourceList('environment');
+  await select('team');
   await shown('environment', 'team');
   assert.ok(await el('confirm').isDisabled());
   assert.ok(await el('health').isDisabled());
-  await action('status', () => el('list').getByText('primary').click());
+  await closeDialog('drawer');
+  await resourceList('deployment');
+  await select('primary');
   await shown('version', 'one');
-  await el('args').fill(JSON.stringify({deployment, revision: 'two'}));
+  await editPublish();
   const approved = await preview();
   assert.notEqual(approved.plan_ref, initial.plan_ref);
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   assert.equal(mutations.length, 0);
   const queued = await action('publish', () => el('confirm').click());
+  await el('editor').waitFor({state: 'hidden'});
   await shown('status', 'queued');
   assert.ok(await el('confirm').isDisabled());
   assert.equal(queued.plan_ref, approved.plan_ref);
@@ -141,7 +189,7 @@ async function run(page) {
   await shown('version', 'two');
   const history = await action('history', () => el('history').click());
   assert.equal(history.items[0].operation_id, job.operation_id);
-  await action('get_operation', () => el('result').getByRole('button').first().click());
+  await action('get_operation', () => el('record').getByRole('button').first().click());
   await shown('operation_id', job.operation_id);
   await logout();
   assert.deepEqual(errors, []);

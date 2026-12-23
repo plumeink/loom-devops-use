@@ -6,7 +6,6 @@ import threading
 import time
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 
 import psycopg
 
@@ -17,6 +16,7 @@ from manager.maintenance import tick
 from manager.supervision import tick as supervise
 from manager.state import DATABASE_ENV
 from sdk.contract import Refusal, compact, fields, loads, require
+from web.page import render
 
 
 def get_actor(site, bearer):
@@ -51,9 +51,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/":
-            return self.send_result(
-                200, Path(__file__).with_name("index.html").read_bytes(), "text/html"
-            )
+            return self.send_result(200, render().encode("utf-8"), "text/html")
         self.send_result(404, {})
 
     def do_POST(self):

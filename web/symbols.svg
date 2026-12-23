@@ -1,0 +1,114 @@
+<svg class="symbols" aria-hidden="true" width="0" height="0" xmlns="http://www.w3.org/2000/svg">
+<defs>
+      <linearGradient id="warp" gradientUnits="userSpaceOnUse" x1="12" y1="4" x2="31" y2="40">
+        <stop stop-color="#3acef2"/><stop offset=".52" stop-color="#3781ff"/><stop offset="1" stop-color="#5051d8"/>
+      </linearGradient>
+      <linearGradient id="weft" gradientUnits="userSpaceOnUse" x1="4" y1="30" x2="39" y2="12">
+        <stop stop-color="#5952e9"/><stop offset=".55" stop-color="#875dfa"/><stop offset="1" stop-color="#c083ff"/>
+      </linearGradient>
+      <symbol id="loom-knot" viewBox="0 0 44 44">
+        <g fill="none" stroke-width="6.5" transform="rotate(-14 22 22)">
+          <path stroke="url(#warp)" d="M14 13a8 8 0 0 1 16 0v18a8 8 0 0 1-16 0Z"/>
+          <path stroke="#302391" opacity=".35" d="M30 14v5M14 30v5"/>
+          <path stroke="url(#weft)" d="M13 14h18a8 8 0 0 1 0 16H13a8 8 0 0 1 0-16Z"/>
+          <path stroke="#301678" opacity=".3" d="M14 14h5M25 30h5"/>
+          <path stroke="url(#warp)" d="M14 20v-7a8 8 0 0 1 1.76-5M30 24v7a8 8 0 0 1-1.76 5"/>
+        </g>
+      </symbol>
+  <linearGradient id="ice" x2="0" y2="1">
+    <stop stop-color="#fff"/><stop offset=".95" stop-color="#e8ebff"/>
+  </linearGradient>
+  <linearGradient id="slate" x2="1" y2="0">
+    <stop stop-color="#d3d8f6"/><stop offset=".47" stop-color="#eaedff"/><stop offset=".54" stop-color="#b8bfe6"/><stop offset="1" stop-color="#d5dbfa"/>
+  </linearGradient>
+  <linearGradient id="lit" x1="0" y1="0" x2=".8" y2="1">
+    <stop stop-color="#d6dcff"/><stop offset=".58" stop-color="#a899ff"/><stop offset="1" stop-color="#856cf8"/>
+  </linearGradient>
+  <linearGradient id="purple">
+    <stop stop-color="#817aff"/><stop offset=".47" stop-color="#7764ec"/><stop offset=".52" stop-color="#563fc7"/><stop offset="1" stop-color="#937eff"/>
+  </linearGradient>
+  <linearGradient id="blue">
+    <stop stop-color="#4694ff"/><stop offset=".48" stop-color="#3180ea"/><stop offset=".52" stop-color="#2755bf"/><stop offset="1" stop-color="#488ef4"/>
+  </linearGradient>
+  <linearGradient id="sky" x1=".25" x2=".7" y2="1">
+    <stop stop-color="#c5edff"/><stop offset="1" stop-color="#62a6ff"/>
+  </linearGradient>
+  <linearGradient id="aqua" x1=".4" x2=".6" y2=".9">
+    <stop stop-color="#b0fff1"/><stop offset=".38" stop-color="#52d9cc"/><stop offset="1" stop-color="#129a9e"/>
+  </linearGradient>
+  <radialGradient id="orb" cx=".27" cy=".18" r=".83">
+    <stop stop-color="#f2f3ff"/><stop offset=".35" stop-color="#c2bfff"/><stop offset=".86" stop-color="#9284ff"/><stop offset="1" stop-color="#6856ed"/>
+  </radialGradient>
+  <radialGradient id="floor">
+    <stop stop-color="#747ebd" stop-opacity=".32"/><stop offset="1" stop-color="#9c97d9" stop-opacity="0"/>
+  </radialGradient>
+  <path id="lid" d="M11 54 44 37Q50 34 56 37L89 54Q95 57 89 60L56 77Q50 80 44 77L11 60Q5 57 11 54Z"/>
+  <path id="rim" d="M8 57v8q0 2 3 4l33 17q6 3 12 0l33-17q3-2 3-4v-8L50 78Z"/>
+  <g id="plinth">
+    <ellipse cx="50" cy="78" rx="50" ry="21" fill="url(#floor)"/>
+    <use href="#rim" y="3" fill="url(#slate)" stroke="#bfc7ed" stroke-width=".6"/>
+    <use href="#lid" y="3" fill="url(#ice)" stroke="white" stroke-width="1.2"/>
+    <use href="#lid" transform="translate(5 8.7) scale(.9)" fill="none" stroke="#cfd4ee"/>
+    <path d="M63 79l6-3" stroke="#998de9" stroke-linecap="round" stroke-width="2"/>
+  </g>
+  <symbol id="globe" viewBox="0 0 100 100">
+    <use href="#plinth"/>
+    <ellipse cx="50" cy="60" rx="31" ry="14" fill="url(#floor)"/>
+    <circle cx="50" cy="37" r="27.5" fill="url(#orb)" stroke="#9c95fd"/>
+    <g stroke="#fff" opacity=".82" stroke-width="1.35" fill="none" transform="rotate(-24 50 37)">
+      <ellipse cx="50" cy="37" rx="14" ry="27"/><path d="M50 10v54M23 37q26 13 54 0M28 22q22 11 44 0M30 55q20 10 40 0"/>
+      <circle cx="50" cy="37" r="26.9" stroke-opacity=".5"/>
+    </g>
+    <path d="M76 25C109 16 72 50 34 57C7 63 10 53 23 43" stroke="#8272ee" stroke-width="2" fill="none"/>
+    <circle cx="76" cy="39" r="4" fill="#6a55fa" stroke="#fff" stroke-width="1.4"/>
+  </symbol>
+  <g id="server-unit">
+    <use href="#rim" fill="url(#blue)"/>
+    <use href="#lid" fill="url(#sky)" stroke="#e1f4ff" stroke-width="1.4"/>
+    <path d="M16 64l17 9" stroke="#d2fcff" stroke-width="2" stroke-linecap="round"/>
+    <circle cx="80" cy="69" r="1.5" fill="#8fffd2"/><circle cx="74" cy="72" r="1.5" fill="#fff"/>
+  </g>
+  <symbol id="machines" viewBox="0 0 100 100">
+    <use href="#plinth"/>
+    <g transform="translate(10 4) scale(.8)">
+      <use href="#server-unit"/><use href="#server-unit" y="-18"/><use href="#server-unit" y="-36"/>
+      <path d="M31 21l18-9M38 24l18-9M45 27l18-9" stroke="white" opacity=".8" stroke-width="2.7" stroke-linecap="round"/>
+    </g>
+  </symbol>
+  <symbol id="tunnel" viewBox="0 0 100 100">
+    <use href="#plinth"/>
+    <path d="M20 53v-20C20 8 53 3 72 21Q81 29 81 44v9L56 68 20 53Z" fill="url(#aqua)" stroke="#35afa9" stroke-width="1"/>
+    <path d="M29 58v-18C29 12 66 11 75 33M39 63V48C39 20 69 19 79 39" stroke="#d6ffff" opacity=".74" stroke-width="1.6" fill="none"/>
+    <path d="M45 67V49C45 21 82 16 82 42V54L73 59V44C73 27 54 36 54 51V63Z" fill="#92f2eb" stroke="#36bfba"/>
+    <path d="M54 63V51C54 36 73 27 73 44V59L61 54Z" fill="#177c95"/>
+    <path d="M58 60v-9q1-13 12-13M63 56v-7q1-9 9-8" fill="none" stroke="#28bcb8" stroke-width="1.4"/>
+    <path d="M59 52l20 11m-8 1 8-1-2-7" fill="none" stroke="#f3ffff" stroke-width="3.1" stroke-linejoin="round" stroke-linecap="round"/>
+  </symbol>
+  <symbol id="cluster" viewBox="0 0 100 100">
+    <use href="#plinth"/>
+    <g transform="translate(10 5) scale(.8)">
+      <use href="#rim" fill="url(#purple)"/><use href="#lid" fill="url(#lit)" stroke="#f2efff"/>
+      <use href="#rim" y="-16" fill="url(#purple)"/><use href="#lid" y="-16" fill="url(#lit)" stroke="#f2efff"/>
+      <path d="M8 23v16q0 2 3 4l33 17q6 3 12 0l33-17q3-2 3-4V23L50 44Z" fill="url(#purple)"/>
+      <use href="#lid" y="-34" fill="url(#lit)" stroke="#f7f6ff" stroke-width="1.3"/>
+      <path d="M30 23l20-10 20 10-20 10z" fill="#fafaff"/>
+      <path d="M30 30l20 10 20-10" stroke="#e8deff" stroke-width="2.5" fill="none" stroke-linejoin="round"/>
+      <path d="M67 46l12-6" stroke="#d4ffef" stroke-width="3.5" stroke-linecap="round"/>
+    </g>
+  </symbol>
+  <symbol id="island" viewBox="0 0 440 192">
+    <g fill="none" stroke="#aaa1f7" stroke-width="1.4">
+      <path d="M20 120 96 78 216 140 343 76 422 118M36 50l94 48-66 34M306 96l68 35M166 112l-42 22 46 24M254 121l48 24-41 23"/>
+      <path d="M97 80l77-41 50 28 62-34 56 46" stroke-dasharray="3 5"/>
+    </g>
+    <g fill="#9f8ef9" stroke="#fff" stroke-width="2">
+      <circle cx="20" cy="120" r="4"/><circle cx="422" cy="118" r="4"/><circle cx="65" cy="132" r="4"/>
+      <circle cx="374" cy="131" r="4"/><circle cx="170" cy="158" r="4"/><circle cx="261" cy="168" r="4"/>
+      <circle cx="36" cy="50" r="4"/><circle cx="174" cy="39" r="4"/><circle cx="286" cy="33" r="4"/>
+    </g>
+    <use href="#globe" x="57" y="22" width="83" height="83"/>
+    <use href="#machines" x="302" y="22" width="83" height="83"/>
+    <use href="#cluster" x="140" y="5" width="160" height="160"/>
+  </symbol>
+</defs>
+</svg>

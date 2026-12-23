@@ -4,7 +4,8 @@ import os
 import shutil
 import subprocess
 import unittest
-from pathlib import Path
+
+from web.page import render
 
 
 class IngressUI(unittest.TestCase):
@@ -25,9 +26,7 @@ class IngressUI(unittest.TestCase):
         result = subprocess.run(
             [node, "-e", BROWSER_TEST],
             check=False,
-            input=(Path(__file__).resolve().parents[1] / "web/index.html").read_text(
-                encoding="utf-8"
-            ),
+            input=render(),
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -42,11 +41,18 @@ const assert = require('node:assert/strict');
 const html = require('node:fs').readFileSync(0, 'utf8');
 const { chromium } = require(process.env.LOOM_PLAYWRIGHT_MODULE || 'playwright');
 const env = {kind:'environment',environment:'test'};
-const dep = {kind:'deployment',deployment:'dep-x',domains:['old.example.com']};
+const dep = {kind:'deployment',deployment:'dep-x',domains:['old.example.com'],
+  name:'music-prod',project:'music',environment:'test',state:'running',health:'healthy'};
 const old = {domain:'old.example.com',endpoint:'web',path:'/music',ingress_id:'ing-x',
   edges:['bj'],strategy:'single',backends:[{group:'default',weight:100}],access:'authenticated'};
 const network = {zones:['example.com'],edges:['bj'],tunnels:['west'],endpoints:['web']};
 const requests = [], errors = [];
+const routed = {...dep,ingress_status:'verified',replicas:2,ingress:[old],
+  routes:[{...old,public_check:'passed',url:'https://old.example.com/music',
+    members:['one','two'],tunnels:['west']}],
+  public_checks:[{domain:old.domain,business:'passed',requests:[
+    {ingress_id:old.ingress_id,path:'/music/webui/',status:200}]}]};
+let passed = false;
 async function check(page) {
   page.setDefaultTimeout(4000);
   page.on('pageerror', e => errors.push(String(e)));
@@ -59,17 +65,29 @@ async function check(page) {
     const {action,input} = request.postDataJSON();
     requests.push({action,input});
     if (action === 'discover') return route.fulfill({json:{items:input.query?[dep]:[env,dep]}});
-    if (action === 'status') return route.fulfill({json:input.target.environment?{...env,network}:
+    if (action === 'status') return route.fulfill({json:input.target.environment?{...env,network}:passed?routed:
       {...dep,ingress_revision:3,ingress_status:'pending',ingress:[old],
        public_checks:[{domain:old.domain,business:'pending',code:'dns_not_ready'}]}});
     if (action === 'preflight') return route.fulfill({json:{state:'ready',plan_ref:'plan-x',approval:'approved'}});
-    if (action === 'set_ingress') return route.fulfill({json:{operation_id:'op-1'}});
+    if (action === 'set_ingress') return route.fulfill({json:{operation_id:'op-1',status:'queued'}});
     errors.push('unexpected call: '+action);
     return route.abort();
   });
   const $ = id => page.locator('#'+id);
   const button = name => $('routes').getByRole('button',{name});
-  const draft = async () => JSON.parse(await $('args').inputValue());
+  const draft = async () => {
+    await $('editor').waitFor();
+    assert.equal(await $('action').inputValue(),'set_ingress');
+    return JSON.parse(await $('args').inputValue());
+  };
+  const close = async id => {
+    await $(id).locator('.close').click();
+    await $(id).waitFor({state:'hidden'});
+  };
+  const go = async kind => {
+    await $('toggle').click();
+    await $('menu').locator('[data-page="'+kind+'"]').click();
+  };
   const preview = async () => {
     await $('preview').click();
     await page.waitForSelector('#confirm:enabled');
@@ -79,23 +97,70 @@ async function check(page) {
   await page.goto('http://127.0.0.1:8585/');
   await page.getByLabel('管理凭据').fill('fixture');
   await page.getByLabel('管理凭据').press('Enter');
-  await $('list').getByText('test').click();
+  await $('list').getByText('music-prod').waitFor();
+  await $('graph').locator('.station').first().waitFor();
+  assert.equal(await $('graph').locator('a').count(),0);
+  passed=true;
+  await $('reload').click();
+  await $('graph').locator('.online').waitFor();
+  assert.equal(await $('graph').locator('a').getAttribute('href'),'https://old.example.com/music/webui/');
+  assert.equal(await $('graph').locator('.member').count(),2);
+  await $('graph').locator('.wires path').first().waitFor({state:'attached'});
+  await $('enlarge').click();
+  await $('expanded').locator('.member').last().waitFor();
+  await page.keyboard.press('Escape');
+  await $('theme').click();
+  assert.ok(await page.locator('html.dark').count());
+  await go('network');
+  await $('list').locator('.tunnels').filter({hasText:'west'}).waitFor();
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  await $('list').locator('.service-name').click();
+  await $('routes').locator('.route').waitFor();
+  await $('change').click();
+  await $('action').selectOption('change_runtime');
+  await $('fields').locator('select').selectOption('scale');
+  const replicas=$('fields').locator('input[name=replicas]');
+  await replicas.fill('3');
+  assert.deepEqual(await preview(),{action:'change_runtime',input:{deployment:'dep-x',intent:'scale',replicas:3}});
+  await replicas.fill('4');
+  assert.ok(await $('confirm').isDisabled());
+  await close('editor');
+  await close('drawer');
+  passed=false;
+  await go('environment');
+  const envRow = $('list').getByRole('button').filter({hasText:'test'});
+  await envRow.click();
+  await $('networkTab').click();
   for (const key of Object.values(network)) await $('routes').getByText(key[0]).waitFor();
+  await close('drawer');
+  const previous = await envRow.elementHandle();
+  const search = page.waitForResponse(response => {
+    if (response.url() !== 'http://127.0.0.1:8585/v1/call') return false;
+    const request = response.request().postDataJSON();
+    return request.action==='discover' && request.input.query===old.domain;
+  });
   await page.getByLabel('搜索').fill(old.domain);
   await page.getByLabel('搜索').press('Enter');
-  await $('list').getByText('test').waitFor({state:'detached'});
-  assert.equal(requests.at(-1).input.query,old.domain);
+  await search;
+  await page.waitForFunction(row=>!row.isConnected,previous);
+  assert.equal(requests.filter(r=>r.action==='discover').at(-1).input.query,old.domain);
   await $('list').getByText(old.domain).click();
+  await $('networkTab').click();
   await button('撤下').waitFor();
   assert.match(await $('networkIntro').innerText(),/等待公网验证/);
   assert.match(await $('routes').innerText(),/解析尚未就绪/);
   assert.equal(await $('routes').locator('a').count(),0);
   assert.match(await $('routes').innerText(),/old\.example\.com\/music/);
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  await $('change').click();
+  await $('editor').waitFor();
+  assert.equal(await $('action').inputValue(),'publish');
+  if (!await $('args').isVisible()) await $('advanced').locator('summary').click();
   await $('args').fill(JSON.stringify({deployment:dep.deployment,revision:'r1'}));
   await $('publishDomain').fill('new.example.com');
   assert.deepEqual(await preview(),{action:'publish',input:{
     deployment:dep.deployment,revision:'r1',ingress:[{domain:'new.example.com'}]}});
+  await close('editor');
   await button('增加别名').click();
   assert.ok(await $('confirm').isDisabled());
   await $('routeDomain').fill('alias.example.com');
@@ -105,26 +170,39 @@ async function check(page) {
   const base = {deployment:dep.deployment,expected_revision:3};
   const remove = [{ingress_id:'ing-x',fallback:'deny'}];
   assert.deepEqual(await draft(),{...base,add:[alias]});
+  assert.ok(!await $('args').isVisible());
+  assert.match(await $('fields').innerText(),/alias.example.com/);
+  await close('editor');
   await button('更换域名').click();
   await $('routeDomain').fill('alias.example.com');
   await $('prepareRoute').click();
   assert.deepEqual(await draft(),{...base,add:[alias],remove});
+  await close('editor');
   await button('撤下').click();
   assert.deepEqual(await draft(),{...base,remove});
+  await close('editor');
   await $('routeDomain').fill('other.example.com');
   await $('prepareRoute').click();
   assert.deepEqual(await preview(),{action:'set_ingress',input:{
     ...base,add:[{domain:'other.example.com',path:'/'}]}});
   assert.equal(requests.filter(r=>r.action==='set_ingress').length,0);
   await $('confirm').click();
-  await $('result').getByText(/op-1/).waitFor();
-  assert.deepEqual(requests.at(-1),{action:'set_ingress',input:{plan_ref:'plan-x',confirm:true}});
+  await $('editor').waitFor({state:'hidden'});
+  await $('result').filter({hasText:'op-1'}).waitFor({state:'attached'});
+  assert.equal(JSON.parse(await $('result').textContent()).operation_id,'op-1');
+  assert.deepEqual(requests.filter(r=>r.action==='set_ingress'),
+    [{action:'set_ingress',input:{plan_ref:'plan-x',confirm:true}}]);
+  await $('networkTab').click();
   await button('增加别名').click();
   await $('routeDomain').fill('private.example.com');
+  await close('drawer');
+  await $('toggle').click();
   await $('logout').click();
+  await page.getByLabel('管理凭据').waitFor();
   assert.ok(await $('ingressForm').isHidden());
   for (const id of ['routeDomain','routeEndpoint','publishDomain']) assert.equal(await $(id).inputValue(),'');
-  assert.equal(await $('routes').innerText(),'');
+  for(const id of ['routes','graph','editTitle','summary','kind','list','expanded'])
+    assert.equal(await $(id).textContent(),'');
   assert.equal((await $('args').inputValue()).includes(dep.deployment),false);
   assert.ok(await $('confirm').isDisabled());
   assert.deepEqual(errors,[]);
