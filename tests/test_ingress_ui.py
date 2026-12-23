@@ -63,6 +63,8 @@ async function check(page) {
     }
     if (request.url() !== 'http://127.0.0.1:8585/v1/call') return route.abort();
     const {action,input} = request.postDataJSON();
+    if (action === 'browser_resume' || action === 'browser_logout') return route.fulfill({json:{authenticated:false}});
+    if (action === 'browser_login') return route.fulfill({json:{authenticated:true,ref:'fixture',expires_at:Date.now()+600000}});
     requests.push({action,input});
     if (action === 'discover') return route.fulfill({json:{items:input.query?[dep]:[env,dep,{kind:'project',project:'music'}],
       choices:{sources:[{source:'repo',project:'music',registered:true,revisions:['r1','r2'],current:'r2'}],

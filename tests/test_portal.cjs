@@ -67,7 +67,7 @@ async function run(page) {
   }
   async function connect(actor) {
     await password.fill(credentials[actor] || 'invalid-fixture');
-    const data = await action('discover', () => password.press('Enter'), actor ? 200 : 403);
+    const data = await action(actor?'discover':'browser_login', () => password.press('Enter'), actor ? 200 : 403);
     assert.equal(await password.inputValue(), '');
     if (!actor) {
       await page.locator('#message[data-error]').waitFor();

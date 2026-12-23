@@ -11,14 +11,16 @@
 <!-- symbols.svg -->
 <section id="welcome" class="grid-paper">
   <div class="brand"><svg class="logo" aria-hidden="true"><use href="#loom-knot"/></svg>Loom <span>DevOps</span></div>
-  <form id="login">
+  <p id="restoring" role="status" class="hint">正在连接管理台…</p>
+  <form id="login" hidden>
     <svg class="splash" aria-hidden="true" viewBox="0 0 440 192"><use href="#island"/></svg>
     <h1>连接管理台</h1>
     <div class="site"><i data-icon="link"></i><span class="host"></span></div>
     <label for="credential">管理凭据</label>
     <div class="entry"><i data-icon="key"></i><input id="credential" type="password" required placeholder="输入站点签发的凭据" autocomplete="off" spellcheck="false"></div>
+    <label class="remember"><input id="remember" type="checkbox" checked>在此浏览器保持登录 30 天</label>
     <button class="primary">连接站点 <i data-icon="arrow"></i></button>
-    <p class="hint"><i data-icon="shield"></i>凭据仅在当前页面有效，断开即清除</p>
+    <p class="hint"><i data-icon="shield"></i>共用设备请取消勾选，使用后记得退出</p>
   </form>
 </section>
 <div id="app" hidden>
@@ -36,7 +38,7 @@
       <button data-page="environment"><i data-icon="server"></i>运行环境</button>
       <button id="how"><i data-icon="spark"></i>使用指南</button>
     </nav>
-    <div class="site-info"><div class="dot"></div><div>站点已连接<small class="host"></small></div><button class="icon" id="logout" title="断开连接" aria-label="断开连接"><i data-icon="logout"></i></button></div>
+    <div class="site-info"><div class="dot"></div><div>站点已连接<small class="host"></small></div><button class="icon" id="logout" title="退出登录" aria-label="退出登录"><i data-icon="logout"></i></button></div>
   </aside>
   <main>
     <header class="top">

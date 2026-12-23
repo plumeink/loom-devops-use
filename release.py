@@ -70,6 +70,7 @@ def build(output):
         "web/fonts/inter.woff2",
         "web/fonts/inter-OFL.txt",
         "web/server.py",
+        "web/sessions.py",
         "sdk/manifest.py",
         "sdk/contract.py",
         "executor/jobs.py",

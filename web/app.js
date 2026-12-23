@@ -96,7 +96,7 @@ Object.assign(errorText,{
   bad_release:'该构建不可用，可能已被清理，请重新选择。'
 });
 const stale=Symbol('superseded');
-let token='',page='deployment',env='',resources=[],catalog=[],routeChoices=[],currentRoute='',listCursor='',historyCursor='';
+let loginRef='',page='deployment',env='',resources=[],catalog=[],routeChoices=[],currentRoute='',listCursor='',historyCursor='';
 let dirty=false;
 let target={},resource={},detail={},edit=null,plan=null,job=null,epoch=0,revision=0,panel=0,formVersion=0,noticeTimer;
 const cache=new Map();
@@ -152,17 +152,20 @@ function pairs(data){
   }
   return dl;
 }
-async function call(action,input){
-  if(!token)throw stale;
+async function call(action,input,credential){
+  if(!loginRef&&!['browser_login','browser_resume'].includes(action))throw stale;
+  const headers={'Content-Type':'application/json','X-Loom-Console':loginRef||'1'};
+  if(credential)headers.Authorization='Bearer '+credential;
   const timeout=action==='preview_github'?120000:30000;
   const id=epoch,controller=new AbortController(),timer=setTimeout(()=>controller.abort(),timeout);
   let r,data;
   try{
-    r=await fetch('/v1/call',{method:'POST',redirect:'error',credentials:'omit',signal:controller.signal,
-      headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({action,input})});
+    r=await fetch('/v1/call',{method:'POST',redirect:'error',credentials:'same-origin',signal:controller.signal,
+      headers,body:JSON.stringify({action,input})});
     data=await r.json();
   }catch{throw Error('无法读取站点响应，请检查连接')}
   finally{clearTimeout(timer);if(id!==epoch)throw stale}
+  if(r.status===401){expireLogin();throw stale}
   if(!r.ok)throw Error(data.error||'请求失败');
   return data;
 }
@@ -191,7 +194,8 @@ $('theme').onclick=()=>{
   $('theme').replaceChildren(svg(dark?'sun':'moon'));
 };
 function signout(){
-  epoch++;revision++;panel++;formVersion++;token='';env='';currentRoute='';page='deployment';
+  clearTimeout(expiryTimer);clearTimeout(poll);
+  epoch++;revision++;panel++;formVersion++;loginRef='';env='';currentRoute='';page='deployment';
   choices={};resources=[];catalog=[];routeChoices=[];cache.clear();plan=job=edit=null;target={};resource={};detail={};
   historyCursor=listCursor='';dirty=false;
   wireObserver.disconnect();$('track').onclick=$('fields').oninput=null;
@@ -205,20 +209,68 @@ function signout(){
   $('search').reset();$('ingressForm').reset();$('app').hidden=true;$('welcome').hidden=false;
   $('app').classList.remove('fold','open');notice('');$('credential').focus({preventScroll:true});
 }
-$('logout').onclick=signout;
-$('login').onsubmit=safe(async()=>{
+const sessionChanges=typeof BroadcastChannel==='function'?new BroadcastChannel('loom-devops-login'):null;
+let expiryTimer;
+function expireLogin(){
+  signout();
+  notice('登录已失效，请重新连接管理台。',true);
+}
+function scheduleExpiry(expires){
+  const left=expires-Date.now();
+  if(left<=0)return expireLogin();
+  // Delays over 2^31 ms overflow in browsers.
+  expiryTimer=setTimeout(()=>scheduleExpiry(expires),Math.min(left,86400000));
+}
+sessionChanges?.addEventListener('message',({data})=>{
+  if(!loginRef)return;
+  if(data?.logout===loginRef)signout();
+  else if(data?.login&&data.login!==loginRef)expireLogin();
+});
+$('logout').onclick=safe(async()=>{
+  const ref=loginRef;
+  if(!ref)return;
+  $('logout').disabled=true;
+  try{
+    await call('browser_logout',{});
+    signout();
+    sessionChanges?.postMessage({logout:ref});
+  }catch(e){
+    if(e===stale)throw e;
+    throw Error('未能确认退出，请检查网络后重新点击退出。');
+  }finally{$('logout').disabled=false}
+});
+async function connect(resume=false){
   const form=$('login');
   if(form.classList.contains('busy'))return;
-  token=$('credential').value.trim();$('credential').value='';epoch++;
-  if(!token)throw Error('请填写管理凭据');
-  form.classList.add('busy');form.querySelector('button').disabled=true;
+  const id=++epoch;
+  form.classList.add('busy');
+  $('credential').disabled=form.querySelector('button').disabled=true;
   try{
+    const credential=$('credential').value.trim();
+    $('credential').value='';
+    if(!resume&&!credential)throw Error('请填写管理凭据');
+    const auth=resume?await call('browser_resume',{}):
+      await call('browser_login',{remember:$('remember').checked},credential);
+    if(!auth.authenticated)return;
+    loginRef=auth.ref;
+    if(!resume)sessionChanges?.postMessage({login:loginRef});
+    scheduleExpiry(auth.expires_at);
     const index=await discover();
     notice('');$('welcome').hidden=true;$('app').hidden=false;
     install(index);showPage('deployment');
-  }catch(e){signout();throw e}
-  finally{form.classList.remove('busy');form.querySelector('button').disabled=false}
-});
+  }catch(e){
+    if(id===epoch)signout();
+    throw e;
+  }finally{
+    form.classList.remove('busy');
+    $('credential').disabled=form.querySelector('button').disabled=false;
+    form.hidden=false;
+    $('restoring').hidden=true;
+    if(!loginRef)$('credential').focus({preventScroll:true});
+  }
+}
+$('login').onsubmit=safe(()=>connect());
+window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()});
 function install(index){
   choices=index.choices;catalog=index.items;cache.clear();
   const envs=[...new Set([...catalog,...pools()].map(i=>i.environment).filter(Boolean))];
@@ -371,7 +423,7 @@ $('filter').onchange=()=>{revision++;renderList()};
 $('search').onsubmit=safe(()=>{const q=$('search').elements[0].value.trim();return showPage(q?'search':'deployment',q)});
 $('search').elements[0].oninput=e=>{if(!e.target.value&&page==='search')showPage('deployment')};
 document.addEventListener('keydown',e=>{
-  if(!token||document.querySelector('dialog[open]')||e.isComposing)return;
+  if(!loginRef||document.querySelector('dialog[open]')||e.isComposing)return;
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){
     e.preventDefault();nav(false);$('search').elements[0].focus();$('search').elements[0].select();
   }
@@ -382,7 +434,7 @@ async function refresh(){
   $('reload').disabled=true;
   try{
     const all=await discover();
-    if(v===revision){install(all);await showPage(page,$('search').elements[0].value.trim(),true);if(token)notice('已刷新')}
+    if(v===revision){install(all);await showPage(page,$('search').elements[0].value.trim(),true);if(loginRef)notice('已刷新')}
   }finally{$('reload').disabled=false}
 }
 $('reload').onclick=safe(refresh);
@@ -903,7 +955,7 @@ async function select(action='status',more=false){
   }else{dirty=true;progress(data)}
 }
 for(const [id,a] of Object.entries({status:'status',history:'history',networkTab:'networkTab',health:'healthcheck',updates:'check_updates',networkRefresh:'networkTab'})){
-  $(id).onclick=safe(async()=>{const btn=$(id);btn.disabled=true;try{await select(a)}finally{if(token&&$('drawer').open)btn.disabled=false}});
+  $(id).onclick=safe(async()=>{const btn=$(id);btn.disabled=true;try{await select(a)}finally{if(loginRef&&$('drawer').open)btn.disabled=false}});
 }
 $('progress').onclick=safe(()=>operation(job));
 document.querySelectorAll('.close').forEach(b=>b.onclick=()=>b.closest('dialog').close());
@@ -917,7 +969,7 @@ for(const dia of document.querySelectorAll('dialog')){
 $('expanded').onclose=()=>{const flow=$('expanded').querySelector('.flow');if(flow)wireObserver.unobserve(flow)};
 $('drawer').onclose=()=>{
   clearTimeout(poll);panel++;notice('');edit=null;detail={};target={};
-  if(token&&dirty){dirty=false;safe(refresh)()}
+  if(loginRef&&dirty){dirty=false;safe(refresh)()}
 };
 function editRoute(route=null,replace=false){
   edit=route?{route,replace}:null;
@@ -1422,7 +1474,7 @@ $('preview').onclick=safe(async()=>{
   try{
     const pre=await call('preflight',{action:a,input});
     if(id===formVersion)showPlan(pre,a,input);
-  }finally{if(token)$('preview').disabled=false}
+  }finally{if(loginRef)$('preview').disabled=false}
 });
 function operationView(data,environment){
   dirty=true;
@@ -1461,7 +1513,7 @@ $('confirm').onclick=safe(async()=>{
     throw Error((errorText[e.message]||e.message)+'。请先查询原计划的受理情况。');
   }finally{
     for(const c of locked)c.disabled=false;
-    if(id===formVersion){$('preview').disabled=!token;$('confirm').disabled=true}
+    if(id===formVersion){$('preview').disabled=!loginRef;$('confirm').disabled=true}
   }
   if(id!==formVersion)return;
   if(p.action!=='configure_environment')return operationView(accepted,p.environment);
@@ -1471,3 +1523,4 @@ $('confirm').onclick=safe(async()=>{
   catch(e){if(e!==stale)throw Error('环境已保存，列表暂时无法更新，请刷新。')}
 });
 signout();
+safe(()=>connect(true))();

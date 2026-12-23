@@ -1,10 +1,8 @@
 """Loopback management API. OIC and operators use separate scoped site grants."""
 
-import hmac
-import os
 import threading
 import time
-from contextlib import closing
+from contextlib import closing, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import psycopg
@@ -14,40 +12,29 @@ from manager import intake, routing
 from manager.api import call
 from manager.maintenance import tick
 from manager.supervision import tick as supervise
-from manager.state import DATABASE_ENV
 from sdk.contract import Refusal, compact, fields, loads, require
+from web import sessions
 from web.page import render
-
-
-def get_actor(site, bearer):
-    require(bearer.startswith("Bearer "), "denied")
-    matched = []
-    for principal, grant in site.get("grants", {}).items():
-        name = grant.get("token_env", "")
-        require(name.upper() != DATABASE_ENV, "invalid_token_env")
-        token = os.environ.get(name, "")
-        if len(token) >= 24 and hmac.compare_digest(
-            token.encode(), bearer[7:].encode()
-        ):
-            matched.append(principal)
-    require(len(matched) == 1 and matched[0] != "@local", "denied")
-    return matched[0]
 
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
 
-    def send_result(self, status, data, mime="application/json"):
+    def send_result(self, status, data, mime="application/json", *, cookie=None):
         body = data if isinstance(data, bytes) else compact(data).encode()
         self.send_response(status)
         self.send_header("Content-Type", mime + "; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        if cookie:
+            self.send_header("Set-Cookie", cookie)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
-        self.end_headers()
-        self.wfile.write(body)
+        # Navigation or a tab close can cancel in-flight status reads.
+        with suppress(ConnectionError):
+            self.end_headers()
+            self.wfile.write(body)
 
     def do_GET(self):
         if self.path == "/":
@@ -68,7 +55,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_result(503, dict(error="manager_busy"))
             try:
                 with closing(self.server.reopen()) as db:
-                    actor = get_actor(db.base_site(), self.headers.get("Authorization", ""))
+                    site = db.base_site()
+                    if req["action"] in sessions.ACTIONS:
+                        result, cookie = sessions.handle(
+                            db, site, self.headers, req["action"], req["input"])
+                        return self.send_result(200, result, cookie=cookie)
+                    actor = sessions.authenticate(db, site, self.headers)
                     if req["action"] in intake.ACTIONS:
                         result = intake.call(db, actor, req["action"], req["input"])
                     else:
@@ -81,7 +73,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_result(200, result)
         except Refusal as e:
             self.send_result(
-                403 if e.code == "denied" else 409, dict(error=e.code, **e.details)
+                {"denied": 403, "login_required": 401}.get(e.code, 409), dict(error=e.code, **e.details)
             )
         except (OSError, TypeError, ValueError, KeyError, RecursionError):
             self.send_result(400, dict(error="invalid_request_or_config"))

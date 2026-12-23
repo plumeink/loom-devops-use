@@ -75,6 +75,8 @@ a:hover{text-decoration:underline}
 .entry{color:var(--muted);padding:0 13px;border:1px solid var(--border);border-radius:12px;margin:8px 0 18px}
 .entry input,#search input,.env select,.select select{border:0;padding:0;background:transparent;box-shadow:none;outline:0}
 .entry input{height:46px;color:var(--ink)}
+#login .remember{display:flex;align-items:center;gap:8px;color:var(--second);font-weight:450;cursor:pointer;margin:0 0 19px}
+#remember{width:16px;height:16px;min-height:0;padding:0;margin:0;accent-color:var(--accent);cursor:pointer}
 #login .primary{width:100%;height:45px;font-size:15px}
 #login .hint{margin-top:22px;font-size:12px;gap:5px}
 #app{min-height:100dvh;display:grid;grid-template-columns:var(--side) minmax(0,1fr)}

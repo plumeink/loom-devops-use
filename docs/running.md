@@ -4,6 +4,12 @@
 
 [站点网络接入](network-providers.md)说明域名、反向代理、负载均衡和离线 FRPS 如何配合。未配置入口时仍可独立发布。参见 [Polaris-B 公网验收记录](polaris-b-verification.md)。
 
+## 浏览器登录
+
+管理台用站点凭据换取独立会话。管理 API 和 OIC 原来的 Bearer 调用方式保持不变。管理台应使用独立域名和 HTTPS，开发时可使用浏览器信任的本机回环地址。反向代理需保留原始 Host（使用非默认端口时包含端口）、Origin、Authorization、X-Loom-Console、Cookie 和 Set-Cookie。管理台的 `/` 与 `/v1/call` 必须同源。不要在代理日志中记录凭据、Cookie 或请求正文。
+
+会话使用 `__Host-loom_devops` Cookie，设置 Secure、HttpOnly、SameSite=Strict 与 Path=/。站点 PostgreSQL 日志按随机会话标识的摘要保存身份、来源、凭据校验值及固定失效时间。登录不会把管理凭据复写到数据库。每个请求重新核对凭据和现行权限。退出只撤销当前浏览器会话，过期记录在访问或后续登录时清理。服务器重启或入口副本切换无需重新登录。
+
 ## 取包
 
 在构建机运行 `python -B release.py dist/v1`，得到 `manager.zip`、`loom-devops.zip` 和 `SHA256SUMS`。先从信任的交付通道核验摘要。管理器解压到自己的程序目录，单独的 OIC 取得第二个包。应用包只带三份文件，不带站点配置、密钥、Docker 接口或执行器。无需 Agent 也能管理站点。

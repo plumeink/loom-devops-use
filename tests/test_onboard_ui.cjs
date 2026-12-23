@@ -25,7 +25,7 @@ async function mockSite(page) {
   const calls = [], errors = [];
   const inputs = action => calls.filter(c => c.action === action).map(c => c.input);
   const environments = new Map([[base.environment, base]]);
-  let published = false;
+  let published = false, user;
   page.on('pageerror', error => errors.push(error.message));
   await page.route('**/*', async route => {
     const request = route.request();
@@ -39,7 +39,11 @@ async function mockSite(page) {
     const {action, input} = request.postDataJSON();
     calls.push({action, input});
     const reply = (json, status = 200) => route.fulfill({json, status});
-    const user = request.headers().authorization?.match(/^Bearer fixture-(manager|legacy|viewer)$/)?.[1];
+    if (action === 'browser_logout') user=undefined;
+    if (action === 'browser_login') user=request.headers().authorization?.match(/^Bearer fixture-(manager|legacy|viewer)$/)?.[1];
+    if (action.startsWith('browser_')) return reply(user
+      ? {authenticated:true,ref:'tab-'+user,expires_at:Date.now()+600000}
+      : {authenticated:false});
     if (!user) return reply({error: 'denied'}, 403);
     if (action === 'discover') {
       const items = Array.from(environments.keys(), environment => ({kind: 'environment', environment}));
