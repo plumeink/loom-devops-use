@@ -114,6 +114,10 @@ ops get_operation '{"plan_ref":"REPLACE_B"}'
 
 OIC Bundle 使用同一审批边界，但 `package` 必须写成 `bundle:<code>`。此时站点额外提供 `bundle_packages`（完整成员包列表）和 `inputs`（Bundle 自身声明的初始化输入）；`instance` 与 `service` 只描述 Bundle 清单直接声明的管理实例，不得把托管子实例伪装成独立部署单元。`plan_install` 不接收单包的 `instance` 或 `service` 覆盖。
 
+同一台机器上的既有 OIC 也可使用 `local` 绑定，由 Manager 通过受控的本机 CLI 操作；CLI 可以由部署包装为受审计的 `docker exec`，但站点仍须使用 Host、channel、包、实例和不可变制品的精确绑定。首次接入已安装包时必须给单元配置 `adoption: {"sha256":"…","revision":"…"}`，且首次 `apply` 的制品目录摘要、包来源、实例 owner 和实时 revision 全部一致。它只登记现有状态，不会补写 Service、改配置或重启实例；未显式配置或任一指纹不符都会拒绝。之后通过同一站点版本升级，不得手工编辑 OIC 或 Manager 的接收记录。
+
+本机 Bundle 使用相同 `local` 绑定与 adoption 机制，`releases` 指向 `bundle.yaml`。升级仍以 `upgrade_instances` 审批整个受影响集合，但只停止 Bundle 声明的 local 管理实例，由其正常释放托管子实例，绝不单独停止 `manager:*` 子实例。当前本机 Bundle 支持 apply/probe/start/stop/restart；卸载继续走人工审核的 Workspace 交接，避免把业务工作区误当普通包删除。
+
 Bundle 升级先核对 dry-run 的成员包和全部待停实例。站点必须用 `upgrade_instances` 明确批准这次计划允许停止的管理实例及托管子实例；出现任何额外实例都会在停止前拒绝。卸载只移除 Bundle 管理实例和 Bundle 记录，OIC 保留成员包及工作区文件，不递归删除业务数据。离线 Bundle 暂不支持 `registry_releases`，以免把 Bundle 审批与子包 Registry 来源混为一谈。
 3. 安装时绑定预检返回的计划并核对实例。升级先预览，独占包和对应实例才可切换。完成后重新读取版本、就绪、登记与发布状态。旧版和新版记录需同时保留，撤销上版授权后无法再回滚到它。
 4. 独立消费者取得业务授权并刷新服务目录后再调用，管理授权与业务授权分开。One 沙箱生成的项目仍需上述交接。示例见 [OIS 与 OIC 实测](../tests/oi_release.py)。

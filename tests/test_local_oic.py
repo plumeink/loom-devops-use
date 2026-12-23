@@ -159,7 +159,7 @@ class LocalOIC(unittest.TestCase):
             with self.subTest(key=key), patch.dict(target, {key: value}), self.assertRaises(Refusal):
                 self.action("undeploy")
         with patch.dict(self.local, state_dir=str(self.root / "other")), self.assertRaisesRegex(
-            Refusal, "unexpected_package"
+            Refusal, "explicit_adoption_required"
         ):
             self.action()
         self.assertEqual(self.effects, before)
@@ -216,6 +216,27 @@ class LocalOIC(unittest.TestCase):
         ):
             self.action("probe")
         self.assertEqual(self.effects, ["install", "run"])
+
+    def test_exact_existing_instance_can_be_adopted_without_mutation(self):
+        self.action()
+        receipt, = Path(self.local["state_dir"]).glob("*.json")
+        receipt.unlink()
+        self.effects.clear()
+        self.conf["adoption"] = dict(sha256=self.view["sha256"], revision=self.row["revision"])
+        self.action()
+        self.assertEqual(self.effects, [])
+        self.assertTrue(receipt.exists())
+
+    def test_adoption_requires_exact_live_fingerprint(self):
+        self.action()
+        receipt, = Path(self.local["state_dir"]).glob("*.json")
+        receipt.unlink()
+        self.effects.clear()
+        self.conf["adoption"] = dict(sha256=self.view["sha256"], revision="0" * 64)
+        with self.assertRaisesRegex(Refusal, "unexpected_instance"):
+            self.action()
+        self.assertEqual(self.effects, [])
+        self.assertFalse(receipt.exists())
 
     def test_redacted_failure(self):
         self.cli.side_effect = None

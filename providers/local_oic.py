@@ -47,6 +47,13 @@ def validate(conf, package, digest):
     for key in (package, conf["instance"]):
         require(len(key) <= 64 and key not in ("oic", "workspace") and not key.startswith("wi_"),
                 "bad_reference")
+    adoption = conf.get("adoption")
+    require(adoption is None or (
+        isinstance(adoption, dict)
+        and set(adoption) == {"sha256", "revision"}
+        and _hex(adoption["sha256"])
+        and _hex(adoption["revision"])
+    ), "invalid_adoption")
 
 
 def _execution(local):
@@ -227,6 +234,25 @@ def _reconcile(conf, intent, package, digest):
 
     old, row = None, None
     if installed():
+        if not record:
+            adoption = conf.get("adoption")
+            require(adoption and intent == "apply", "explicit_adoption_required")
+            view = call("inspect", package)
+            rows = view.get("instances")
+            require(view.get("name") == package and not view.get("registry")
+                    and view.get("sha256") == adoption["sha256"]
+                    and view.get("source") == str(source)
+                    and isinstance(rows, list) and len(rows) == 1
+                    and view.get("references") == [instance]
+                    and source.resolve() == source and source.is_file()
+                    and snapshot(source.parent) == digest,
+                    "unexpected_package")
+            check_instance(rows[0])
+            require(rows[0]["revision"] == adoption["revision"], "unexpected_instance")
+            record.update(binding=binding,
+                          packages=[dict(digest=digest, sha256=adoption["sha256"])],
+                          revision=adoption["revision"])
+            _save(path, record)
         old, row = inspect()
     elif intent == "undeploy":
         path.unlink(missing_ok=True)

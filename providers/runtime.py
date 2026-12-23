@@ -405,12 +405,13 @@ def action(site, slot, dep, release, name, intent, key):
         )
         probe(conf["url"], slot.get("wait", 12))
     elif unit["provider"] == "oic" and conf.get("local"):
-        from providers import local_oic, official_apps
+        from providers import local_bundle, local_oic, official_apps
         item = spec["document"]["artifacts"][unit["artifact"]]
         require(artifact == item["version"], "package_changed")
         if "local_service" in slot:
             official_apps.before_action(site, slot, dep, release, intent)
-        local_oic.reconcile(conf, intent, item["package"], artifact)
+        provider = local_bundle if item["package"].startswith("bundle:") else local_oic
+        provider.reconcile(conf, intent, item["package"], artifact)
         if "local_service" in slot and intent not in ("stop", "undeploy"):
             official_apps.check_ready(slot)
     elif unit["provider"] == "oic" and conf.get("url"):
