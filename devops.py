@@ -45,6 +45,10 @@ def main():
         print(snapshot(Path(o.args[0]).resolve()))
         return
     state = o.state if o.state is not None else Path.home() / ".loom-devops"
+    if o.command == "init":
+        state.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with (state / "site.json").open("x", encoding="utf8") as handle:
+            json.dump(dict(version=1, sources={}, environments={}, grants={}), handle, indent=2)
     if o.command == "import-sqlite":
         from manager.import_sqlite import import_journal
 
@@ -83,10 +87,6 @@ def run(db, o):
             server.serve_forever()
         return
     if o.command == "init":
-        with (db.path / "site.json").open("x", encoding="utf8") as f:
-            json.dump(
-                dict(version=1, sources={}, environments={}, grants={}), f, indent=2
-            )
         return
     if o.command == "init-gateway":
         from providers import gateway
