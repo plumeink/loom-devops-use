@@ -104,7 +104,7 @@ def resolve(site, project, revision):
         )
     else:
         spec = manifest(root, project["manifest"], project["project"])
-    return dict(
+    release = dict(
         spec=spec,
         digest=fingerprint,
         revision=revision,
@@ -112,6 +112,13 @@ def resolve(site, project, revision):
         project=project["project"],
         manifest=project["manifest"],
     )
+    if source.get("official") in ("postgres", "redis") and not source.get("github"):
+        release["official"] = source["official"]
+        if ref.get("image_ref"):
+            require(re.fullmatch(source["official"] + r"@sha256:[a-f0-9]{64}", ref["image_ref"]),
+                    "bad_image")
+            release["image_ref"] = ref["image_ref"]
+    return release
 
 
 def root_for(site, release):
@@ -184,7 +191,8 @@ def build(site, release):
                 else:
                     key = item["image"] + ":" + item["version"]
                     pin = site.get("pins", {}).get(key)
-                    require(pin and image_id(key) == pin, "image_changed")
+                    image = release.get("image_ref", key) if item["image"] == release.get("official") else key
+                    require(pin and image_id(image) == pin, "image_changed")
                     artifacts[name] = pin
             elif item["kind"] == "oiapp" and item.get("source") == "offline":
                 require(
@@ -240,6 +248,10 @@ def config_for(env, ref, release):
     # One site slot has exactly one owner. A second deployment cannot claim it.
     slot = env.get("slots", {}).get(ref)
     require(slot and slot["project"] == release["project"], "slot_unavailable")
+    if "data_service" in slot:
+        from providers import data_service
+        data_service.validate(slot, release)
+        return slot
     spec = release["spec"]
     if "compose" in spec:
         roll = spec["compose"]
@@ -300,6 +312,9 @@ def current(name):
 
 
 def action(site, slot, dep, release, name, intent, key):
+    if "data_service" in slot:
+        from providers import data_service
+        return data_service.action(site, slot, dep, release, name, intent)
     spec = release["spec"]
     if "compose" in spec:
         roll = spec["compose"]

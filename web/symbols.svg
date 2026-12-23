@@ -51,6 +51,21 @@
     <use href="#lid" transform="translate(5 8.7) scale(.9)" fill="none" stroke="#cfd4ee"/>
     <path d="M63 79l6-3" stroke="#998de9" stroke-linecap="round" stroke-width="2"/>
   </g>
+  <symbol id="compass" viewBox="0 0 100 100">
+    <use href="#plinth"/>
+    <ellipse cx="52" cy="60" rx="32" ry="14" fill="url(#floor)"/>
+    <g transform="rotate(22 50 39)">
+      <ellipse cx="55" cy="39" rx="29" ry="34" fill="url(#blue)"/>
+      <ellipse cx="51" cy="39" rx="30" ry="34" fill="url(#ice)" stroke="#b4e4f5"/>
+      <ellipse cx="50" cy="39" rx="26" ry="30" fill="url(#aqua)" stroke="white" stroke-width="1.4"/>
+      <path d="M28 39h4m36 0h4M50 13v4m0 44v4M34 21l3 3m26 30 3 3M34 57l3-3m26-30 3-3" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" opacity=".85"/>
+      <path d="M58 16 43 39l-1 23 15-23Z" fill="#087ca6" opacity=".46" transform="translate(1 2)"/>
+      <path d="M58 16 43 39h14Z" fill="#fff"/>
+      <path d="M42 62 57 39H43Z" fill="#3166ce"/>
+      <circle cx="50" cy="39" r="3.6" fill="#117f9a" stroke="white" stroke-width="2"/>
+    </g>
+    <path d="M77 2q0 11 11 12-11 0-11 12-1-12-12-12Q76 13 77 2" fill="#84ece2" stroke="white"/>
+  </symbol>
   <symbol id="globe" viewBox="0 0 100 100">
     <use href="#plinth"/>
     <ellipse cx="50" cy="60" rx="31" ry="14" fill="url(#floor)"/>

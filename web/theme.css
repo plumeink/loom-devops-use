@@ -394,12 +394,13 @@ pre{max-height:315px;overflow:auto;padding:16px;white-space:pre-wrap;overflow-wr
   @keyframes spin{to{transform:rotate(360deg)}}
 }
 /* Human entry points */
-#tasks{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-bottom:24px}
+#tasks{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin-bottom:24px}
 .task{isolation:isolate;position:relative;display:flex;justify-content:flex-start;gap:15px;padding:22px 18px;border:1px solid var(--line);box-shadow:var(--shade);border-radius:18px;text-align:left;background:var(--paper);overflow:hidden}
 .art{width:65px;height:65px;overflow:visible;flex:none}
 .task:before{content:"";position:absolute;inset:0;z-index:-1;background:radial-gradient(ellipse 120px 150px at 8% 60%,var(--lavender),transparent);opacity:.75}
-.task:nth-child(2):before{background:radial-gradient(ellipse 130px 155px at 8% 60%,#569aff24,transparent)}
-.task:nth-child(3):before{background:radial-gradient(ellipse 130px 155px at 8% 60%,#9573fb27,transparent)}
+.task:nth-child(2):before{background:radial-gradient(ellipse 130px 155px at 8% 60%,#3ed8cc28,transparent)}
+.task:nth-child(3):before{background:radial-gradient(ellipse 130px 155px at 8% 60%,#569aff24,transparent)}
+.task:nth-child(4):before{background:radial-gradient(ellipse 130px 155px at 8% 60%,#9573fb27,transparent)}
 .task b{font-size:16px;letter-spacing:-.25px}
 .task small{margin-top:6px;font-weight:430;font-size:13px}
 .task .ico{color:var(--muted);width:16px}
@@ -413,6 +414,54 @@ pre{max-height:315px;overflow:auto;padding:16px;white-space:pre-wrap;overflow-wr
 #taskBody .resource{padding:17px 24px;gap:15px}
 #taskBody .resource small{font-size:13px;line-height:1.7}
 #taskBody .resource:hover{background:var(--bg)}
+/* The catalog stays searchable while scrolling through services. */
+#picker.discovery{width:min(884px,95vw);height:min(760px,91dvh)}
+.discovery #taskScope{display:flex;align-items:center;gap:8px}
+.discovery #taskScope select{min-height:30px;padding:4px 9px;max-width:min(50vw,260px)}
+.discovery #taskBody{padding:0 24px 23px}
+.service-finder{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding:17px 0;position:sticky;top:0;background:var(--paper);z-index:1}
+.service-search{position:relative;width:228px}
+.service-search svg{color:var(--muted);position:absolute;left:12px;top:50%;transform:translateY(-50%)}
+.service-search input{padding:8px 11px 8px 36px;font-size:13px}
+.service-filters{display:flex;gap:4px;align-items:center;max-width:100%}
+.service-filters button{color:var(--second);padding:9px 12px;border-radius:10px;font-size:13px;white-space:nowrap}
+.service-filters button:hover{background:var(--soft)}
+.service-filters [aria-pressed=true]{background:var(--lavender);color:var(--purple);font-weight:620}
+.filter-count{margin-left:6px;font-size:12px;opacity:.8;font-variant-numeric:tabular-nums}
+.service-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start;gap:14px}
+.service-grid>.empty{grid-column:1/-1}
+.service-card{display:flex;flex-direction:column;align-self:stretch;border:1px solid var(--line);border-radius:16px;box-shadow:var(--shade);padding:18px;gap:12px}
+.service-card>.line{gap:11px;margin:0}
+.service-card>.line small{margin-top:2px}
+.service-card>p{line-height:1.6;color:var(--second);flex:1}
+.service-option{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:12px;border-top:1px solid var(--line)}
+.service-option .grow{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.service-option .grow select{max-width:100%}
+.service-option .link-state,.service-option>small{flex:none}
+.service-option .text{font-size:13px;white-space:nowrap}
+.service-option .primary{padding:7px 13px;min-height:34px}
+.setup-note{padding:12px;background:var(--soft);border-radius:12px}
+.setup-note p{color:var(--second);line-height:1.7;margin-bottom:4px}
+.setup-note small{display:flex;align-items:center;gap:7px}
+.visually-hidden{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+@media(max-width:850px){
+  .discovery #taskBody{padding:0 14px 16px}
+  .service-finder{padding:12px 0;gap:9px}
+  .service-search{width:100%;order:-1}
+  .service-filters{width:100%;justify-content:space-between}
+}
+@media(max-width:640px){
+  .service-grid{grid-template-columns:minmax(0,1fr);gap:11px}
+  .service-card{padding:15px;gap:10px}
+  .service-filters button{font-size:12px;padding:8px 5px}
+  .filter-count{font-size:11px;margin-left:3px}
+}
+@media(max-width:451px){
+  .filter-count{display:none}
+}
+@media(max-width:345px){
+  .service-filters{flex-wrap:wrap;justify-content:flex-start}
+}
 #guide{white-space:nowrap;color:var(--second)}
 #how{display:none}
 @media(max-width:800px){
@@ -446,12 +495,15 @@ pre{max-height:315px;overflow:auto;padding:16px;white-space:pre-wrap;overflow-wr
   .task .art{transition:transform .28s var(--spring)}
   .task:hover .art{transform:translateY(-4px)}
 }
-@media(max-width:1220px){
+@media(max-width:1510px){
   #tasks{gap:10px}
   .task{gap:10px;padding:17px 12px}
   .art{width:51px;height:51px}
   .task small{font-size:12px}
   .task .ico{display:none}
+}
+@media(min-width:1011px) and (max-width:1250px){
+  #tasks{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 @media(max-width:1010px){
   .task b{font-size:14px}
@@ -459,14 +511,14 @@ pre{max-height:315px;overflow:auto;padding:16px;white-space:pre-wrap;overflow-wr
   .art{width:42px;height:42px}
 }
 @media(max-width:680px){
-  #tasks{gap:8px;margin:0 0 16px}
+  #tasks{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:0 0 16px}
   .resource:has(.capacity){display:grid;grid-template-columns:auto minmax(0,1fr) auto}
   .resource:has(.capacity) .badge{grid-column:3;grid-row:1}
   .resource .capacity{display:flex;gap:7px;flex-wrap:wrap;align-items:center;grid-column:2/-1;width:auto}
   .resource .capacity small{margin:0}
   .resource .capacity meter{width:58px}
   .empty:has(.art){padding:23px}
-  .task{display:flex;flex-direction:column;gap:7px;border-radius:14px;padding:11px 1px 13px;text-align:center}
+  .task{gap:8px;border-radius:14px;padding:12px 8px;justify-content:center}
   .task b{font-size:13px}
   .task .art{width:46px;height:46px}
   .task .grow{flex:0 auto}

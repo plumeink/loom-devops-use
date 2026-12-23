@@ -2,6 +2,9 @@
 
 from base64 import b64encode
 from pathlib import Path
+import json
+
+from manager.catalog import SERVICES
 
 
 ROOT = Path(__file__).resolve().parent
@@ -23,4 +26,6 @@ def render() -> str:
     css = "/*! Inter Latin\n" + read("fonts/inter-OFL.txt") + "\n*/\n" + css
     html = _insert(read("index.html"), "<!-- symbols.svg -->", read("symbols.svg"))
     html = _insert(html, "/* theme.css */", css)
+    catalog = json.dumps(SERVICES, ensure_ascii=False).replace("<", "\\u003c")
+    html = _insert(html, "/* service catalog */", catalog)
     return _insert(html, "/* app.js */", read("app.js"))

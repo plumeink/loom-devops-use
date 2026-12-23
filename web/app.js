@@ -1,6 +1,8 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const paths = {
+  database:'M3 6a9 3.5 0 1 0 18 0 9 3.5 0 1 0-18 0M3 6v12c0 4.6 18 4.6 18 0V6M3 12c0 4.6 18 4.6 18 0',
+  chat:'M6 4h12q3 0 3 3v8q0 3-3 3h-8l-6 4v-4q-2 0-2-3V7q0-3 4-3zM7 11h.1M12 11h.1M17 11h.1',
   link:'M10 14a5 5 0 0 1 0-7l3-3a5 5 0 0 1 7 7l-3 3M14 10a5 5 0 0 1 0 7l-3 3a5 5 0 0 1-7-7l3-3',
   key:'M11 13a6 6 0 1 1 3 3L7 23H2v-5l2-2h3v-3zM17 7h.1',
   shield:'M12 2l8 3v6q0 7-8 11-8-4-8-11V5l8-3zm-4 10 3 3 5-6',
@@ -56,6 +58,17 @@ const steps={started:'开始执行',verified:'验证通过',switching:'切换版
 const states={running:'运行中',stopped:'已停止',removed:'已下线',failed:'失败',starting:'启动中',unknown:'待核实'};
 const errorText={denied:'凭据无效或没有访问权限',read_only:'当前站点只允许读取',stale_plan:'资源已变化，请重新预检',approval_required:'尚未收到站点批准，请保留这份计划。',invalid_input:'请检查变更参数',invalid_fields:'请核对参数名称和必填项',not_found:'没有找到该资源',not_running:'服务未运行',manager_busy:'站点繁忙，请稍后再试',stale_cursor:'资源已变动，请刷新后重试',dns_not_ready:'解析尚未就绪',tls_not_ready:'证书尚未就绪',business_not_ready:'业务响应尚未通过',wrong_route:'命中其他入口',auth_not_enforced:'访问控制未生效',network_unavailable:'网络不可用'};
 Object.assign(errorText,{
+  binding_required:'有依赖尚未绑定。请在运行环境中准备依赖并配置默认绑定。',
+  binding_unavailable:'已绑定的依赖不可用，请检查依赖服务的版本和健康状态。',
+  mode_denied:'当前环境未开放此服务需要的运行模式，请切换环境。',
+  provider_not_configured:'请管理员为这个部署位置配置运行方式。',
+  explicit_adoption_required:'这个位置需要先由管理员接管已有服务。',
+  image_changed:'本机镜像与批准的版本不一致，请管理员重新核对。',
+  data_source_mismatch:'数据目录和来源的授权不匹配，请管理员核对部署位置。',
+  invalid_data_network:'数据库需要一条单独的 Docker 内部网桥。',
+  invalid_data_path:'请检查数据目录和配置文件是否已准备好。',
+  shared_data_network:'请管理员为数据服务分配独立内网。',
+  health_failed:'服务未通过健康检查，请查看操作记录。',
   environment_conflict:'已有同名环境，请换个名称或到运行环境中编辑。',
   pool_full:'环境的部署容量已满，请更新已有服务、调整容量或选择其他环境。',
   invalid_capacity:'部署容量应为正整数，不得低于已用量或超过基础环境的上限。',
@@ -301,6 +314,7 @@ const sourceFor=project=>choices.sources?.find(s=>s.project===project&&s.registe
 const assignedProjects=()=>projectRows().filter(r=>!githubProject(r.project)||placements(r.project).length);
 function picker(title,hint){
   nav(false);
+  $('picker').classList.remove('discovery');
   $('taskTitle').textContent=title;
   $('taskScope').textContent=env||'当前站点';
   const body=$('taskBody');
@@ -333,6 +347,7 @@ function help(){
   const body=picker('从项目到服务','先选要运行的软件，再选运行地点。上线后，日常操作都从服务进入。');
   const r=usable()[0],name=r?nameOf(r):'服务名';
   const source=r?.project||'项目名';
+  body.append(button(node('span','grow',node('b','','发现服务'),node('small','','浏览 Loom 和配套基础服务，已授权的服务可以一键拉起。')),discoverServices,'resource','grid'));
   const items=[
     ['folder','项目与版本',choices.onboarding?'选择「从 GitHub 部署」，粘贴公开仓库地址，选环境、填域名，核对提交后上线。也可以单独登记站点已授权的来源。':'项目决定运行什么。站点管理员准备好代码来源后，在这里登记项目、选择可发布的版本。登记本身不会启动服务。','project'],
     ['server','运行环境',choices.onboarding?'查看环境的用途、部署容量和可用域名。管理员可在已有主机上划分环境，暂停 GitHub 部署时已上线的服务继续运行。':'环境决定运行在哪里。管理员为项目分配可用的服务名和运行资源。多个环境可在左上角切换。','environment'],
@@ -348,6 +363,183 @@ function help(){
   }
 }
 $('guide').onclick=$('how').onclick=help;
+// An official entry describes the product. All launch choices come from the
+// authenticated site's latest inventory, never from names typed by the browser.
+const services=JSON.parse($('serviceCatalog').textContent);
+function serviceState(key){
+  const sources=(choices.sources||[]).filter(s=>s.official===key);
+  const links=(choices.links||[]).filter(l=>l.environment===env&&l.official===key).map(l=>({...l}));
+  const installed=usable().filter(d=>sources.some(s=>s.registered&&s.project===d.project));
+  const available=sources.filter(s=>s.registered||!projectRows().some(p=>p.project===s.project));
+  const allowed=(...names)=>names.every(a=>choices.actions?.includes(a));
+  const candidates=available.filter(s=>s.can_launch&&s.current&&s.revisions.includes(s.current)&&
+    allowed('get_operation','publish','build','deploy')&&(s.registered||allowed('save_project')));
+  const launches=candidates.flatMap(s=>placements(s.project).map(slot=>({
+    service:key,source:s.source,project:s.project,revision:s.current,environment:env,name:slot.name
+  })));
+  const resume=allowed('get_operation','change_runtime')&&choices.intents?.includes('start');
+  const ready=installed.length?resume&&installed.some(d=>d.state==='stopped'):launches.length>0;
+  const connected=installed.length>0||links.length>0;
+  return {key,sources,available,candidates,installed,links,launches,resume,ready,connected,
+    rank:ready?0:installed.length?1:links.length?2:sources.length?3:4};
+}
+function setupInfo(state){
+  const {key,sources,available,candidates}=state;
+  const info=services[key];
+  let title='待接入',reason='此环境没有可用的官方来源。请让管理员配置来源并授权。';
+  if(sources.length&&!available.length){
+    title='项目冲突';reason='同名项目已绑定其他来源。请管理员为官方服务分配独立项目。';
+  }else if(available.length&&!candidates.length){
+    if(!available.some(s=>s.current)){
+      title='缺少版本';reason='请让管理员为官方来源指定一个可用版本。';
+    }else{
+      title='需授权';reason='请管理员确认项目登记、构建、发布和审批权限。需要单独批准制品的项目请按常规流程上线。';
+    }
+  }else if(candidates.length){
+    title='缺少位置';reason='当前环境没有可用的部署位置。请让管理员分配位置，或切换运行环境。';
+  }
+  const more=node('div','setup-note',node('p','',reason),node('p','',info.setup),
+    node('small','','官方标识 ',node('code','',key),copy(key)));
+  more.hidden=true;
+  const toggle=button('接入说明',()=>{
+    more.hidden=!more.hidden;
+    toggle.setAttribute('aria-expanded',String(!more.hidden));
+    toggle.textContent=more.hidden?'接入说明':'收起说明';
+    if(!more.hidden)more.scrollIntoView({block:'nearest'});
+  },'text');
+  toggle.setAttribute('aria-expanded','false');
+  return [node('div','service-option',badge(title),toggle),more];
+}
+function serviceCard(state){
+  const {key,installed,launches,resume,links}=state,info=services[key];
+  const color=['ra','ois','one','devops','oic','chat','memory','scene','magpie'].indexOf(key);
+  const icon=node('span','mark color'+(color<0?info.group==='loom'?0:1:color%5),svg(info.icon));
+  const heading=node('div','line',icon,node('div','grow',node('h3','',info.title),
+    node('small','',info.group==='loom'?'Loom 服务':'配套基础服务')));
+  const root=node('article','service-card',heading,node('p','',info.description));
+  root.dataset.service=key;
+  if(installed.length){
+    for(const d of installed){
+      const view=button('查看服务',()=>{$('picker').close();return openResource(d)},'text');
+      const row=node('div','service-option',node('div','grow',pill(d),node('small','',nameOf(d))),view);
+      if(d.state==='stopped'&&resume)row.append(button('启动',()=>reviewService(key,d),'primary'));
+      root.append(row);
+    }
+  }else if(launches.length){
+    let select;
+    const launch=button('一键拉起',()=>reviewService(key,launches[select?.selectedIndex||0]),'primary');
+    if(launches.length>1){
+      select=node('select','options');
+      select.setAttribute('aria-label',info.title+' 部署位置');
+      options(select,launches.map((d,i)=>[String(i),[d.name,d.source,d.revision].join(' · ')]),'0');
+    }
+    const first=launches[0];
+    root.append(node('div','service-option',node('div','grow',badge(links.length?'可新建独立实例':'可拉起','ok'),
+      select||node('small','',[first.name,first.revision].join(' · '))),launch));
+  }else if(!links.length)root.append(...setupInfo(state));
+  for(const link of links){
+    const status=node('span','link-state',link.status?pill({state:link.status}):badge('查询中'));
+    const scope=node('small','','只读');
+    scope.title='由站点独立维护，目录只查询进程状态';
+    root.append(node('div','service-option',node('div','grow',status,node('small','',link.name)),scope));
+    link.indicator=status;
+  }
+  return root;
+}
+function discoverServices(){
+  const body=picker('发现服务','');
+  $('picker').classList.add('discovery');
+  const search=node('input');
+  search.type='search';search.placeholder='搜索服务名称或用途';search.autocomplete='off';
+  search.setAttribute('aria-label','搜索官方服务');
+  const searchBox=node('div','service-search',svg('search'),search);
+  const filters=node('div','service-filters');
+  const grid=node('div','service-grid');
+  const summary=node('span','visually-hidden');
+  summary.setAttribute('role','status');
+  const tools=node('div','service-finder',filters,searchBox,summary);
+  body.replaceChildren(tools,grid);
+  let filter='all';
+  const entries=Object.keys(services).map(serviceState).sort((a,b)=>a.rank-b.rank);
+  const groups=[['all','全部'],['loom','Loom 服务'],['infra','基础服务'],['connected','已接入'],['ready','可拉起']];
+  const member=(s,key)=>key==='all'||services[s.key].group===key||key==='ready'&&s.ready||key==='connected'&&s.connected;
+  function render(){
+    const query=search.value.trim().toLowerCase();
+    const matches=entries.filter(s=>{
+      const info=services[s.key];
+      return member(s,filter)&&[s.key,info.title,info.description,...s.sources.map(x=>x.project),
+        ...s.installed.map(nameOf),...s.links.map(l=>l.name)].join(' ').toLowerCase().includes(query);
+    });
+    for(const btn of filters.children)btn.setAttribute('aria-pressed',String(filter===btn.dataset.filter));
+    grid.replaceChildren(...matches.map(serviceCard));
+    summary.textContent='共 '+matches.length+' 项';
+    if(!matches.length)grid.append(node('div','empty',svg('search'),
+      query?'没有找到相关服务':filter==='ready'?'当前环境没有待启动且已获授权的服务':'暂无服务',
+      button('查看全部',()=>{search.value='';filter='all';render()},'text')));
+    body.scrollTop=0;
+  }
+  for(const [key,label] of groups){
+    const count=entries.filter(s=>member(s,key)).length;
+    const btn=button(node('span','',label,node('span','filter-count',String(count))),()=>{filter=key;render()},'');
+    btn.dataset.filter=key;filters.append(btn);
+  }
+  search.oninput=render;
+  const environments=$('envSelect');
+  if(environments.options.length>1){
+    const pick=node('select','options');
+    pick.setAttribute('aria-label','选择运行环境');
+    options(pick,[...environments.options].map(o=>[o.value,o.textContent]),env);
+    pick.onchange=()=>{env=environments.value=pick.value;showPage('deployment');discoverServices()};
+    $('taskScope').replaceChildren('运行环境',pick);
+  }
+  render();
+  // Query only the explicit links for this opening. A late response cannot
+  // update a different environment or reset a selection in a launch card.
+  const links=entries.flatMap(s=>s.links);
+  if(links.length){
+    call('official_status',{environment:env}).then(r=>r.states).catch(()=>({})).then(observed=>{
+      if(!grid.isConnected)return;
+      for(const link of links){
+        link.status=observed?.[link.id]||'unknown';
+        link.indicator?.replaceChildren(pill({state:link.status}));
+      }
+    });
+  }
+}
+async function reviewService(key,choice){
+  const resume=!!choice.deployment;
+  const input=resume?{deployment:choice.deployment,intent:'start'}:choice;
+  const action=resume?'change_runtime':'publish_official';
+  $('picker').close();invalidate();notice('');
+  $('editor').dataset.discovery='true';
+  $('revise').textContent='返回服务目录';
+  $('revise').hidden=false;
+  target={};resource={};detail={};
+  $('action').value=action;
+  $('changeTitle').textContent=(resume?'启动 ':'拉起 ')+services[key].title;
+  $('changeScope').textContent=env+'  /  '+choice.name;
+  $('purpose').textContent=resume?'恢复已停止的服务，沿用原来的版本和配置。':'使用站点批准的版本和运行配置，不新增公网域名。';
+  $('fields').replaceChildren();$('fields').oninput=null;$('args').value='';
+  $('preview').hidden=$('params').hidden=true;
+  $('planView').replaceChildren(node('p','hint','正在核对运行环境和发布权限…'));
+  $('editor').showModal();
+  const id=formVersion;
+  try{
+    const pre=await (resume?call('preflight',{action,input}):call('preview_official',input));
+    if(id!==formVersion||!$('editor').open)return;
+    showPlan(pre,action,input);
+    if(pre.registration)$('purpose').textContent='首次拉起将同时登记项目并发布，不新增公网域名。';
+    if(!resume&&serviceState(key).links.length)$('purpose').textContent+=' 只读关联的服务保持不变。';
+    if(plan){
+      plan.environment=env;
+      $('confirm').textContent=resume?'确认启动':'确认拉起';
+    }
+  }catch(e){
+    if(id!==formVersion||e===stale)return;
+    $('planView').replaceChildren(node('p','guidance',errorText[e.message]||e.message));
+  }
+}
+
 function tasks(){
   const root=$('tasks');
   root.hidden=page!=='deployment';
@@ -361,6 +553,7 @@ function tasks(){
   if(choices.onboarding&&first&&!choices.sources?.some(s=>!s.registered))
     tile('cluster','管理项目','查看仓库与已登记的版本',()=>showPage('project'));
   else tile('cluster',first?'登记项目':'上线新服务',first?'从站点提供的来源开始':choices.onboarding?'从已授权项目中选择版本':'选一个项目，单独运行一份',()=>newService());
+  tile('compass','发现服务','一键拉起官方服务',discoverServices);
   tile('machines','更新已有服务','发布新版本，沿用原有地址',()=>pickService('publish'));
   tile('globe','绑定域名','让已有服务通过网址访问',()=>pickService('network'));
 }
@@ -1244,10 +1437,21 @@ $('change').onclick=safe(()=>{
   if(target.environment){env=target.environment;$('envSelect').value=env;$('drawer').close();return showPage('deployment')}
   publishVersion();
 });
-$('revise').onclick=()=>{invalidate();$('editor').querySelector('.scroll').scrollTop=0};
+$('revise').onclick=()=>{
+  if($('editor').dataset.discovery){
+    $('editor').close();
+    $('picker').showModal();
+    return;
+  }
+  invalidate();$('editor').querySelector('.scroll').scrollTop=0;
+};
 $('args').oninput=()=>{invalidate();$('fields').hidden=true;$('preview').disabled=false};
 $('publishDomain').oninput=invalidate;
-$('editor').onclose=()=>{invalidate();notice('')};
+$('editor').onclose=()=>{
+  delete $('editor').dataset.discovery;
+  $('revise').textContent='返回修改';
+  invalidate();notice('');
+};
 $('ack').onchange=()=>{$('confirm').disabled=!plan||!$('ack').checked};
 
 // Intake forms use only the references supplied by discover. Keep the ordinary
@@ -1503,6 +1707,7 @@ $('confirm').onclick=safe(async()=>{
   }catch(e){
     if(id!==formVersion||e===stale)return;
     if(p.action==='configure_environment')throw e;
+    if(p.action==='publish_official'&&['busy','plan_expired','stale_plan','denied','deployment_exists','source_denied','approval_required'].includes(e.message))throw e;
     if(p.action==='publish_github'&&['busy','plan_expired','stale_plan','admissions_paused','pool_full','denied'].includes(e.message))throw e;
     if(e.message==='approval_required'){
       plan={...p,pending:true};$('approval').hidden=false;$('ack').checked=false;

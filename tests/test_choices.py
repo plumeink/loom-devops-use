@@ -103,6 +103,30 @@ class DeploymentChoices(unittest.TestCase):
         self.assertEqual([s["source"] for s in choices["sources"]], ["main", "pending"])
         self.assertEqual([s["name"] for s in choices["slots"]], ["open", "future"])
 
+    def test_official_metadata_is_explicit_scoped_and_approval_aware(self):
+        self.grant.update(actions=["*"], approvals=["publish"])
+        self.source["official"] = "ra"
+        self.site["sources"]["pending"]["official"] = "redis"
+
+        def sources():
+            return {s["source"]: s for s in self.discover()["choices"]["sources"]}
+
+        result = sources()
+        self.assertEqual(set(result), {"main", "pending"})
+        self.assertEqual(result["main"]["official"], "ra")
+        self.assertTrue(result["main"]["can_launch"])
+        self.assertFalse(result["pending"]["can_launch"])
+        self.assertNotIn("secret", str(result))
+        self.assertNotIn("path", str(result))
+        self.grant["approvals"].append("save_project")
+        self.assertTrue(sources()["pending"]["can_launch"])
+        self.source["approve_digest"] = True
+        self.assertFalse(sources()["main"]["can_launch"])
+        self.source["official"] = "unknown-product"
+        self.assertNotIn("official", sources()["main"])
+        self.source.update(official="ra", github=True)
+        self.assertNotIn("official", sources()["main"])
+
     def test_switching_source_requires_registration_rights(self):
         self.grant["sources"] = ["main", "restricted"]
         self.assertEqual(

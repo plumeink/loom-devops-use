@@ -8,9 +8,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import psycopg
 
 from executor.jobs import drain
-from manager import intake, routing
+from manager import catalog, catalog_launch, intake, routing
 from manager.api import call
 from manager.maintenance import tick
+from manager.state import Grant
 from manager.supervision import tick as supervise
 from sdk.contract import Refusal, compact, fields, loads, require
 from web import sessions
@@ -51,6 +52,7 @@ class Handler(BaseHTTPRequestHandler):
             )
             req = loads(self.rfile.read(n))
             fields(req, "action input", "request_id")
+            linked_status = req["action"] == "official_status"
             if not self.server.connections.acquire(blocking=False):
                 return self.send_result(503, dict(error="manager_busy"))
             try:
@@ -63,13 +65,24 @@ class Handler(BaseHTTPRequestHandler):
                     actor = sessions.authenticate(db, site, self.headers)
                     if req["action"] in intake.ACTIONS:
                         result = intake.call(db, actor, req["action"], req["input"])
-                    else:
+                    elif req["action"] in catalog_launch.ACTIONS:
+                        result = catalog_launch.call(db, actor, req["action"], req["input"])
+                    elif not linked_status:
                         result = call(
                             db, actor, req["action"], req["input"], req.get("request_id")
                         )
             finally:
                 self.server.connections.release()
-            self.server.signal.set()
+            if linked_status:
+                # Host probes must not hold a database slot or wake the executor.
+                if not self.server.probes.acquire(blocking=False):
+                    return self.send_result(503, dict(error="manager_busy"))
+                try:
+                    result = catalog.official_status(site, Grant(site, actor), req["input"])
+                finally:
+                    self.server.probes.release()
+            else:
+                self.server.signal.set()
             self.send_result(200, result)
         except Refusal as e:
             self.send_result(
@@ -85,6 +98,7 @@ def server_at(db, port):
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     server.reopen = db.reopen
     server.connections = threading.BoundedSemaphore(4)
+    server.probes = threading.BoundedSemaphore(4)
     server.signal = threading.Event()
     return server
 

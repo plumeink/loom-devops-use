@@ -1,6 +1,7 @@
 """One submission path for the CLI, the management UI and OI."""
 
 from manager import routing, ingress
+from manager.catalog import annotate, link_choices
 from manager.plan import active, deployment_ref, preview, recheck
 from manager.state import Grant, now, page, public
 from sdk.contract import CHANGES, SERVICE, Refusal, check, digest, label, new, require
@@ -142,6 +143,7 @@ def deployment_choices(site, grant, projects, deployments):
         )
         if source.get("current") in revisions:
             item["current"] = source["current"]
+        annotate(item, source, grant)
         sources.append(item)
 
     available = registered.keys() | {s["project"] for s in sources}
@@ -228,16 +230,19 @@ def discover(db, site, grant, args):
         args.get("include_choices")
         and args.keys() <= {"limit", "include_choices"}
         and grant.has("actions", "status")
-        and grant.has("actions", "preflight")
     ):
-        result["choices"] = deployment_choices(
-            site, grant, tables["project"], tables["deployment"]
-        )
-        if site.get("github"):
-            from manager import intake
-            catalog = intake.choices(db, site, grant)
-            if catalog:
-                result["choices"]["onboarding"] = catalog
+        if grant.has("actions", "preflight"):
+            result["choices"] = deployment_choices(
+                site, grant, tables["project"], tables["deployment"]
+            )
+            if site.get("github"):
+                from manager import intake
+                catalog = intake.choices(db, site, grant)
+                if catalog:
+                    result["choices"]["onboarding"] = catalog
+        links = link_choices(site, grant)
+        if links:
+            result.setdefault("choices", {})["links"] = links
     return result
 
 
