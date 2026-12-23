@@ -1,16 +1,36 @@
 # Polaris-B 公网交付验收
 
-2026-12-23 在一台已接入的公网节点和一套独立的 B 区管理器上实测。最终对外提供 [验收页面](https://devops-check.canfuu.com/)，管理 API 与 PostgreSQL 仅监听宿主机回环地址。没有修改根域、原 SSH 服务和 A 区部署。测试服务返回实例标记用于观察负载。
+2026-12-23 在一台已接入的公网节点和一套独立的 B 区管理器上实测。首批服务包含 [RA WebUI](https://ra-b.canfuu.com/webui/)、[OIS 发现入口](https://ois-b.canfuu.com/.well-known/loom-oi)、[DevOps 管理台](https://devops-b.canfuu.com/) 和 [验收页面](https://devops-check.canfuu.com/)。管理器进程仅监听宿主机回环，管理台通过专用套接字代理管理 API。公网访问管理数据需要站点令牌，PostgreSQL 和 Redis 均未对公网开放。没有修改根域、原 SSH 服务和 A 区部署。测试服务返回实例标记用于观察负载。
 
 ## 现场拓扑
 
 - 公网客户端通过正常解析访问 151 上的 Caddy。HTTP 返回 308 跳转 HTTPS。Caddy 收到已准入域名的请求后，转到 FRPS 在本机回环监听的业务端口。
 - B 区自动启动专用 FRPC，使用公网节点的 WebSocket 入口，隧道内启用 FRP TLS 并校验专用证书。公网侧业务 FRPS、反代回源和签证准入接口都只绑定回环。原有 SSH FRPS 独立运行。
 - B 区 Nginx 根据 Host、路径和组权重选取已登记的服务副本。Manager 通过配置和健康检查管理入口。业务请求不经过 Manager。
-- 管理器以 `polaris-b-devops.service` 运行。发布目录为 `/srv/polaris-b/devops/releases`，`current` 指向 `pb-net-3`，保留 `pb-net-2`。同一发布目录下的 `app` 是配套 OIApp，未接管 A 区 OIS。站点配置为 `state/site.json`。管理器可通过已授权的运维连接访问宿主机回环 `127.0.0.1:18850`。
-- 公网节点的独立单元为 `polaris-b-caddy.service` 和 `polaris-b-frps.service`。B 区管理库只登记 `ingress-check` 项目的 `public-demo` 部署。增加其他项目时按[站点网络接入](network-providers.md)单独授权。
+- 管理器以 `polaris-b-devops.service` 运行。发布目录为 `/srv/polaris-b/devops/releases`，`current` 指向 `pb-net-5`，保留前版。配套 OIApp 由独立的非特权 OIC 加载，仅接入 B 区 OIS。站点配置为 `state/site.json`。管理器可通过已授权的运维连接访问宿主机回环 `127.0.0.1:18850`。
+- 公网节点的独立单元为 `polaris-b-caddy.service` 和 `polaris-b-frps.service`。B 区管理库登记了 `ingress-check`、`devops`、`ois`、`ra` 四个项目，各有一个部署。增加其他项目时按[站点网络接入](network-providers.md)单独授权。
 
-## 验收记录
+## 首批服务
+
+RA 和 OIS 在同一台宿主机上分别使用两个 Docker 副本。各副本独立挂载可写数据目录，同角色的副本共享只读配置。RA 与 OIS 分库共用 PostgreSQL 和 Redis，不与管理库共用实例。RA、工作区及运维 OIC 通过 B 区内部负载均衡连接 OIS，公网设备通过校验证书的 HTTPS 回源接入。部署时 RA 为 `c93b3fd`，OI 为 `8716881`，Core 为 `c403ff8`。
+
+DevOps 管理台有两个入口容器，均转到同一个站点管理器。即使 RA 和 OIS 停止，也可以从管理台查询部署和执行恢复。宿主机、站点管理器、数据库实例、Redis、网关及公网节点仍有单点风险。当前验证只覆盖应用副本切换。
+
+用 RA 登录凭据连接 WebUI，选择 Loom 可在新会话中使用 `polaris-b` 工作区。选择 Polaris-B 运维助手可查询受管服务和预检变更。工作区使用独立容器，不挂载站点配置或 Docker 套接字。运维 App 的变更计划需要站点批准，管理员也可在管理台自行核对和提交计划。管理台与 RA 使用不同的登录凭据。
+
+## 首批服务实测
+
+| 验收 | 结果 |
+| --- | --- |
+| 三个域名 | 各自的 DNS、TLS、业务探针均通过。RA 用 `/webui/`，OIS 用 `/.well-known/loom-oi`，DevOps 用 `/`。管理 API 匿名请求返回 403 |
+| 管理台、RA 登录 | 公网浏览器登录管理台，按 RA 部署查看入口和两个成员。登录 RA 后新标签页读取已完成的对话 |
+| OI 互通 | 分别访问两个 OIS，实例身份一致，均可通过 OIC 读取管理器。5 组 21 个操作均可发现 |
+| 真实推理 | 从一个 RA 提交，另一个读取完成结果。DeepSeek 通过 Code Mode 和 Core 调用 DevOps 的 `discover` 和 `status`。普通会话选择工作区并实际执行 `list_directory` |
+| 副本缩扩 | RA、OIS 依次缩至一个副本，确认仍可调用运维 App 后恢复各两个。公网读取 RA 会话和 OIS 目录各 48 次，全部成功 |
+| 运维 App 变更 | 预检 RA 重启得到待审批计划，在站点核对指纹批准后经 App 提交。滚动重启 `op-68d4d9225dde44c7a13ac5cc71e0b5f0` 成功，期间 23 次公网读取原会话均成功 |
+| Windows 设备接入 | 公网签发短期邀请，下载客户端并核对 SHA-256 与邀请一致。此次未将新 Windows 设备实际入网 |
+
+## 初始验收服务的网络实验
 
 | 实验 | 实际结果 |
 | --- | --- |
@@ -24,4 +44,4 @@
 | 滚动升级、回滚和复发 | 升级和回滚期间累计 320 次请求均 200。最终运行 v3，发布操作 `op-947bbd1971da4470a0cd4410275ce015`，保留 v2 |
 | 权限和隔离 | 未授权管理 API 请求被拒绝，根域和其他服务域名的绑定预检被拒绝。A 区容器与既有 SSH 容器的名称、ID、运行状态摘要不变，四份原有 FRPC 配置摘要不变，SSH 可继续连接 |
 
-本机 111 项自动测试通过，另用隔离 OIS 与 OIC 跑通 21 个 Action 的发现和授权调用。当前公网实测复用了已有 DNS 解析。未使用正式 DNS 写权限，未做第二公网节点故障切换或 Kubernetes 实机验收。以上请求数只代表本次观察窗口。
+本机 117 项自动测试通过，另用隔离 OIS 与 OIC 跑通 21 个 Action 的发现和授权调用。当前公网实测复用了已有 DNS 解析。未使用正式 DNS 写权限，未做第二公网节点故障切换或 Kubernetes 实机验收。以上请求数只代表本次观察窗口。

@@ -45,6 +45,17 @@ class PublicProbe(unittest.TestCase):
             self.assertEqual(req.call_count, 2)
             self.assertNotIn("business", self.item)
 
+    def test_directory_probe_preserves_one_final_slash_and_route_boundary(self):
+        with patch.object(checks, "_request", return_value=(200, "ing-test", b"marker")) as req:
+            self.opts["path"] = "/api/webui/"
+            checks.business(self.site, self.dep, [self.item])
+            self.assertEqual(req.call_args.args[2], "/api/webui/")
+            for invalid in ("/api//", "//", "/api/../", "/api/x//y/", "/api-else/", "/" + "a" * 1023 + "/"):
+                with self.subTest(invalid=invalid), self.assertRaises(Refusal):
+                    self.opts["path"] = invalid
+                    checks.business(self.site, self.dep, [self.item])
+            self.assertEqual(req.call_count, 1)
+
     def test_protected_route_requires_both_challenge_and_business(self):
         self.route["access"] = "authenticated"
         with TemporaryDirectory() as work, patch.object(checks, "_request") as req:

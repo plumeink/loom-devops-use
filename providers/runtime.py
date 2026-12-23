@@ -3,6 +3,7 @@
 import os
 import re
 import shutil
+import ssl
 import subprocess
 import time
 import urllib.error
@@ -45,10 +46,10 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def probe(url, wait=12):
+def probe(url, wait=12, *, tls=None):
     parts = urlsplit(url)
     require(
-        parts.scheme == "http"
+        parts.scheme == ("https" if tls is not None else "http")
         and parts.hostname in ("127.0.0.1", "::1")
         and parts.port
         and not parts.username
@@ -56,7 +57,11 @@ def probe(url, wait=12):
         "invalid_probe",
     )
     end = time.monotonic() + min(120, wait)
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect)
+    handlers = [urllib.request.ProxyHandler({}), NoRedirect]
+    if tls is not None:
+        require(tls.check_hostname and tls.verify_mode == ssl.CERT_REQUIRED, "invalid_probe_ca")
+        handlers.append(urllib.request.HTTPSHandler(context=tls))
+    opener = urllib.request.build_opener(*handlers)
     while True:
         try:
             with opener.open(url, timeout=1) as res:

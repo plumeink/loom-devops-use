@@ -41,7 +41,14 @@ def business(site, dep, observations):
             probe = policy.get("probes", {}).get(
                 route["endpoint"], policy.get("probe", {})
             )
-            target = path(probe.get("path", route["path"]))
+            target = probe.get("path", route["path"])
+            # A probe is an exact GET target. Keep the final slash of a UI
+            # directory without relaxing the route key or following redirects.
+            if isinstance(target, str) and len(target) > 1 and target.endswith("/"):
+                require(len(target) <= 1024 and not target.endswith("//"), "invalid_ingress_path")
+                path(target[:-1])
+            else:
+                path(target)
             require(
                 target == route["path"]
                 or target.startswith(route["path"].rstrip("/") + "/"),

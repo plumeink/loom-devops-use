@@ -1,7 +1,9 @@
 """Site-allocated Docker replicas. No container names, ports or Docker flags from callers."""
 
 import re
+import ssl
 from contextlib import nullcontext
+from pathlib import Path
 
 from manager.ingress import path
 from providers import runtime as rt
@@ -19,9 +21,55 @@ def _port(value):
     return value
 
 
+def _directory(value):
+    # Docker parses --mount as CSV. Only accept an existing, unambiguous site path.
+    require(isinstance(value, str) and not re.search(r'[,"\x00-\x1f]', value),
+            "invalid_replica_directory")
+    root = Path(value)
+    try:
+        require(root.is_absolute() and root.parent != root and root.is_dir()
+                and root.resolve(strict=True) == root, "invalid_replica_directory")
+    except (OSError, RuntimeError):
+        raise Refusal("invalid_replica_directory") from None
+    return root
+
+
+def _mounts(conf, members):
+    config = _directory(conf["config_dir"]) if "config_dir" in conf else None
+    configs = {config} if config else set()
+    writable, mounts = [], []
+    for member in members:
+        own = _directory(member["config_dir"]) if "config_dir" in member else config
+        binds = {}
+        if own:
+            configs.add(own)
+            binds["/run/loom"] = (str(own), False)
+        if "data_dir" in member:
+            data = _directory(member["data_dir"])
+            writable.append(data)
+            binds["/var/lib/loom"] = (str(data), True)
+        mounts.append(binds)
+    # A writable mount must not expose a peer's state or bypass a read-only mount.
+    for index, data in enumerate(writable):
+        for other in (*configs, *writable[:index]):
+            require(not data.is_relative_to(other) and not other.is_relative_to(data),
+                    "overlapping_replica_directories")
+    return mounts
+
+
+def _probe_tls(conf):
+    ca = conf.get("probe_ca")
+    require(isinstance(ca, str) and Path(ca).is_absolute(), "invalid_probe_ca")
+    try:
+        # Supplying the CA explicitly avoids fallback to the host trust store.
+        return ssl.create_default_context(cafile=ca)
+    except (OSError, ValueError):
+        raise Refusal("invalid_probe_ca") from None
+
+
 def validate(conf, shape):
     """Validate all slots before touching even the first member."""
-    require(type(shape) is dict and shape.get("protocol", "http") in ("http", "websocket"),
+    require(type(shape) is dict and shape.get("protocol", "http") in ("http", "https", "websocket"),
             "unsupported_replica_probe")
     port = _port(shape.get("port"))
     require(_port(conf.get("container_port", port)) == port, "endpoint_port_mismatch")
@@ -37,10 +85,13 @@ def validate(conf, shape):
     require(len(hosts) == len(ports) == len(members), "duplicate_replica")
     wait = conf.get("wait", 12)
     require(type(wait) is int and 0 < wait <= 120, "invalid_wait")
+    tls = _probe_tls(conf) if shape.get("protocol") == "https" else None
+    return _mounts(conf, members), tls
 
 
 def _slots(site, dep, unit, conf, shape):
-    validate(conf, shape)
+    mounts, tls = validate(conf, shape)
+    scheme = "https" if tls else "http"
     namespace = _name(site["network"].get("namespace"))
     require(conf["network"].startswith(namespace + "-"), "foreign_network")
     require(shape.get("unit", unit) == unit, "endpoint_unit_mismatch")
@@ -60,7 +111,8 @@ def _slots(site, dep, unit, conf, shape):
             name=name, member=member["name"], labels=labels, active=index < count,
             address=f'{name}:{shape["port"]}', network=conf["network"],
             port=shape["port"], local=member["port"], wait=conf.get("wait", 12),
-            probe=f'http://127.0.0.1:{member["port"]}{shape["health"]}',
+            mounts=mounts[index], tls=tls,
+            probe=f'{scheme}://127.0.0.1:{member["port"]}{shape["health"]}',
         ))
     return result
 
@@ -91,6 +143,13 @@ def _owned(slot):
             f'{slot["port"]}/tcp': [{"HostIp": "127.0.0.1", "HostPort": str(slot["local"])}]
         }, "replica_slot_changed",
     )
+    mounts = row.get("Mounts", [])
+    require(
+        len(mounts) == len(slot["mounts"])
+        and all(m.get("Type") == "bind" and type(m.get("RW")) is bool for m in mounts)
+        and {m.get("Destination"): (m.get("Source"), m["RW"]) for m in mounts} == slot["mounts"],
+        "replica_mount_changed",
+    )
     _image(row["Image"])
     return row
 
@@ -100,7 +159,10 @@ def _check(slot, image=None, expected_id=None):
     require(row and row["State"]["Running"], "health_failed")
     require(image is None or row["Image"] == image, "wrong_image")
     require(expected_id is None or row["Id"] == expected_id, "replica_changed")
-    rt.probe(slot["probe"], slot["wait"])
+    if slot["tls"] is None:
+        rt.probe(slot["probe"], slot["wait"])
+    else:
+        rt.probe(slot["probe"], slot["wait"], tls=slot["tls"])
     actual = _owned(slot)
     require(actual and actual["Id"] == row["Id"] and actual["State"]["Running"],
             "replica_changed")
@@ -114,11 +176,15 @@ def verify(site, dep, unit, conf, shape):
 
 def _create(slot, artifact):
     labels = [v for k, value in slot["labels"].items() for v in ("--label", k + "=" + value)]
+    mounts = []
+    for target, (source, writable) in slot["mounts"].items():
+        flags = "" if writable else ",readonly"
+        mounts.extend(("--mount", f"type=bind,source={source},target={target}{flags}"))
     return rt.docker(
         "run", "-d", "--name", slot["name"], "--network", slot["network"],
         "--restart", "unless-stopped", "--security-opt", "no-new-privileges",
         "--pull", "never", "-p", f'127.0.0.1:{slot["local"]}:{slot["port"]}',
-        *labels, artifact,
+        *mounts, *labels, artifact,
     )
 
 

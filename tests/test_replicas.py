@@ -1,6 +1,13 @@
+import shutil
+import ssl
+import subprocess
+import tempfile
+import threading
 import unittest
 from contextlib import contextmanager
 from copy import deepcopy
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 from unittest.mock import patch
 
 from providers import gateway, replicas
@@ -39,10 +46,17 @@ class Replicas(unittest.TestCase):
             self.assertNotIn(name, self.rows)
             labels = dict(args[i + 1].split("=") for i, arg in enumerate(args) if arg == "--label")
             self.assertEqual(labels["loom.deployment"], name)
+            mounts = []
+            for index, item in enumerate(args):
+                if item == "--mount":
+                    parts = args[index + 1].split(",")
+                    opts = dict(p.split("=", 1) for p in parts if "=" in p)
+                    mounts.append(dict(Type=opts["type"], Source=opts["source"],
+                                       Destination=opts["target"], RW="readonly" not in parts))
             self.seq += 1
             row = dict(
                 Id=f"{self.seq:064x}", Name="/" + name, Config=dict(Labels=labels),
-                Image=args[-1], State=dict(Running=True),
+                Image=args[-1], State=dict(Running=True), Mounts=mounts,
                 HostConfig=dict(NetworkMode=self.conf["network"],
                                 PortBindings={target + "/tcp": [dict(HostIp=host, HostPort=port)]}),
             )
@@ -140,6 +154,79 @@ class Replicas(unittest.TestCase):
                 self.action(op, B)
             self.assertFalse(self.calls)
 
+    def test_site_mounts_member_overrides_and_rollback(self):
+        with tempfile.TemporaryDirectory() as root:
+            cfg, other, data = (Path(root) / name for name in ("shared", "green", "state"))
+            for folder in (cfg, other, data):
+                folder.mkdir()
+            self.conf["config_dir"] = str(cfg)
+            self.conf["members"][1].update(config_dir=str(other), data_dir=str(data))
+            self.action("apply")
+            blue, green = self.rows.values()
+            self.assertEqual(blue["Mounts"], [
+                dict(Type="bind", Source=str(cfg), Destination="/run/loom", RW=False)])
+            self.assertEqual(green["Mounts"], [
+                dict(Type="bind", Source=str(other), Destination="/run/loom", RW=False),
+                dict(Type="bind", Source=str(data), Destination="/var/lib/loom", RW=True)])
+            self.fail = "green"
+            with self.assertRaisesRegex(Refusal, "health_failed"):
+                self.action("apply", B)
+            restored = self.rows[green["Name"][1:]]
+            self.assertEqual(restored["Image"], A)
+            self.assertEqual(restored["Mounts"], green["Mounts"])
+
+    def test_mount_changes_refused_before_any_write(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.conf["config_dir"] = root
+            self.action("apply")
+            self.calls.clear()
+            green = self.rows[self.backends()["green"].split(":")[0]]
+            bind = green["Mounts"][0]
+            for actual in ([], [dict(bind, RW=True)], [dict(bind, Source="/other")],
+                           [dict(bind, Type="volume")], [bind, dict(bind, Destination="/other")]):
+                green["Mounts"] = actual
+                for op in ("apply", "stop", "undeploy", "restart"):
+                    with self.assertRaisesRegex(Refusal, "replica_mount_changed"):
+                        self.action(op, B)
+                    self.assertFalse(self.calls)
+
+    def test_invalid_mounts_and_tls_refused_before_any_write(self):
+        with tempfile.TemporaryDirectory() as root:
+            sub = Path(root) / "state"
+            sub.mkdir()
+            bad = Path(root) / "bad.pem"
+            bad.write_text("invalid")
+            for value in ("relative", root + ",readonly", str(Path(root) / "missing"), str(bad)):
+                self.conf["members"][1]["config_dir"] = value
+                with self.assertRaisesRegex(Refusal, "invalid_replica_directory"):
+                    self.action("apply")
+            self.conf["members"][1].update(config_dir=str(sub), data_dir=root)
+            with self.assertRaisesRegex(Refusal, "overlapping_replica_directories"):
+                self.action("apply")
+            self.conf["members"][1].pop("config_dir")
+            self.conf["members"][0]["data_dir"] = root
+            with self.assertRaisesRegex(Refusal, "overlapping_replica_directories"):
+                self.action("apply")
+            self.shape["protocol"] = "https"
+            for value in (None, "relative", str(bad)):
+                self.conf["probe_ca"] = value
+                with self.assertRaisesRegex(Refusal, "invalid_probe_ca"):
+                    self.action("apply")
+            self.assertFalse(self.calls)
+
+    def test_https_slots_require_site_ca(self):
+        ca = str(Path.cwd() / "test-ca.pem")
+        self.conf["probe_ca"] = ca
+        self.shape["protocol"] = "https"
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        with patch.object(ssl, "create_default_context", return_value=tls) as load, \
+             patch.object(replicas.rt, "probe") as probe:
+            self.action("apply")
+            load.assert_called_once_with(cafile=ca)
+            self.assertEqual(probe.call_count, 2)
+            for port in (18901, 18902):
+                probe.assert_any_call(f"https://127.0.0.1:{port}/ready", 12, tls=tls)
+
     def test_preflight(self):
         for bad in [
             dict(network="polaris-a-apps"), dict(container_port=1234),
@@ -155,3 +242,44 @@ class Replicas(unittest.TestCase):
         with self.assertRaisesRegex(Refusal, "scale_unsupported"):
             self.action("scale")
         self.assertFalse(self.calls)
+
+
+@unittest.skipUnless(shutil.which("openssl"), "local openssl needed for ephemeral certificates")
+class ReplicaTLS(unittest.TestCase):
+    def test_https_verify_ip_and_ca(self):
+        class Health(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(204)
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        with tempfile.TemporaryDirectory() as root, HTTPServer(("127.0.0.1", 0), Health) as server:
+            def cert(name, addr):
+                pem, key = Path(root) / (name + ".pem"), Path(root) / (name + ".key")
+                subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+                                "-days", "1", "-keyout", key, "-out", pem, "-subj", "/CN=test",
+                                "-addext", "subjectAltName=IP:" + addr], capture_output=True, check=True)
+                return pem, key
+
+            trusted, key = cert("trusted", "127.0.0.1")
+            wrong_ip, other = cert("wrong-ip", "127.0.0.2")
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.load_cert_chain(trusted, key)
+            server.socket = ctx.wrap_socket(server.socket, server_side=True)
+            url = f"https://127.0.0.1:{server.server_port}/ready"
+            worker = threading.Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            try:
+                good = replicas._probe_tls({"probe_ca": str(trusted)})
+                bad = replicas._probe_tls({"probe_ca": str(wrong_ip)})
+                replicas.rt.probe(url, 0, tls=good)
+                with self.assertRaisesRegex(Refusal, "health_failed"):
+                    replicas.rt.probe(url, 0, tls=bad)
+                ctx.load_cert_chain(wrong_ip, other)
+                with self.assertRaisesRegex(Refusal, "health_failed"):
+                    replicas.rt.probe(url, 0, tls=bad)
+            finally:
+                server.shutdown()
+                worker.join()
