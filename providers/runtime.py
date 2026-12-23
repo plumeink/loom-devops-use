@@ -290,10 +290,11 @@ def config_for(env, ref, release):
                 "probe_missing",
             )
         elif unit["provider"] == "oic" and conf.get("local"):
-            from providers import local_oic
+            from providers import local_bundle, local_oic
             item = doc["artifacts"][unit["artifact"]]
             require(item["source"] == "offline", "package_not_approved")
-            local_oic.validate(conf, item["package"], item["version"])
+            provider = local_bundle if item["package"].startswith("bundle:") else local_oic
+            provider.validate(conf, item["package"], item["version"])
         elif unit["provider"] == "oic" and conf.get("url"):
             item = doc["artifacts"][unit["artifact"]]
             require(item["source"] == "offline", "package_not_approved")
