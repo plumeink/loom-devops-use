@@ -111,6 +111,10 @@ ops get_operation '{"plan_ref":"REPLACE_B"}'
 
 1. 源文件由目标 OIC 读取。先核对制品和代码，目标机通过本机信任配置批准具体来源和摘要。DevOps 没有更改该信任表的接口。
 2. OIS 授予独立部署者 `oic-studio` 所需的管理成员，并限制可发布的 Service。管理器只向指定的 `channel / oic / action` 发起请求。发布需要清单声明、目标信任、管理权限和可发布范围同时满足。
+
+OIC Bundle 使用同一审批边界，但 `package` 必须写成 `bundle:<code>`。此时站点额外提供 `bundle_packages`（完整成员包列表）和 `inputs`（Bundle 自身声明的初始化输入）；`instance` 与 `service` 只描述 Bundle 清单直接声明的管理实例，不得把托管子实例伪装成独立部署单元。`plan_install` 不接收单包的 `instance` 或 `service` 覆盖。
+
+Bundle 升级先核对 dry-run 的成员包和全部待停实例。站点必须用 `upgrade_instances` 明确批准这次计划允许停止的管理实例及托管子实例；出现任何额外实例都会在停止前拒绝。卸载只移除 Bundle 管理实例和 Bundle 记录，OIC 保留成员包及工作区文件，不递归删除业务数据。离线 Bundle 暂不支持 `registry_releases`，以免把 Bundle 审批与子包 Registry 来源混为一谈。
 3. 安装时绑定预检返回的计划并核对实例。升级先预览，独占包和对应实例才可切换。完成后重新读取版本、就绪、登记与发布状态。旧版和新版记录需同时保留，撤销上版授权后无法再回滚到它。
 4. 独立消费者取得业务授权并刷新服务目录后再调用，管理授权与业务授权分开。One 沙箱生成的项目仍需上述交接。示例见 [OIS 与 OIC 实测](../tests/oi_release.py)。
 
