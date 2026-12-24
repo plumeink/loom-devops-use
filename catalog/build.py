@@ -86,7 +86,7 @@ APPS.update({
     "one-attention": App("loom-oi", "apps/rule-engine/attention", "python", ("worker.py",)),
     "workspace-bundle": App("loom-oi", "scripts/workspace", "bundle"),
     "scene-use": App("3d-scene-use", "oiapp", "python", ("worker.py",)),
-    "loom-chat": App("loom-chat", "oiapp", "python", ("worker.py",)),
+    "loom-chat": App("loom-chat", "oiapp", "python", ("worker.py",), shared=("requirements.txt",)),
     "loom-devops": App("loom-devops-use", "app", "python", ("worker.py",)),
     EVAL: App(EVAL, "app", "python", ("worker.py",)),
     "memory-use": App("loom-memory", ".", "python", (

@@ -1,22 +1,26 @@
 """Run the packaged Chat entry point against the real sibling checkout."""
 
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, contextmanager
 import json
+import os
 from pathlib import Path
 import queue
 import secrets
-import shutil
 import socket
-import sqlite3
 import subprocess
 import sys
 import tempfile
 import threading
 import unittest
 
+import psycopg
+
+from providers import official_apps, runtime
+from tests.chat_fixture import chat_services
+
 
 ROOT = Path(__file__).resolve().parents[1]
-CHAT = ROOT.parent / "loom-chat"
+CHAT = Path(os.environ.get("LOOM_CHAT_SRC", ROOT.parent / "loom-chat")).resolve()
 LOCAL = "127.0.0.1"
 
 
@@ -27,28 +31,27 @@ def unused_port():
 
 
 @unittest.skipUnless(CHAT.is_dir(), "requires adjacent loom-chat checkout")
+@unittest.skipUnless(os.getenv("LOOM_TEST_DATABASE_URL") and os.getenv("LOOM_REDIS_URL"),
+                     "requires disposable PostgreSQL and Redis")
 class ChatRunner(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        root = Path(tmp.name)
+        resources = ExitStack()
+        self.addCleanup(resources.close)
+        root = Path(resources.enter_context(tempfile.TemporaryDirectory())).resolve()
         self.app = root / "app"
-        self.app.mkdir()
-        for name in ("server.py", "chat.py", "schema.sql", "core_db.py", "oiapp/worker.py"):
-            shutil.copyfile(CHAT / name, self.app / Path(name).name)
-        shutil.copyfile(ROOT / "providers/chat_runner.py", self.app / "chat_runner.py")
+        official_apps._package("chat", CHAT, self.app)
+        binding, self.db, self.redis = resources.enter_context(chat_services(root))
         self.secret = secrets.token_hex(32)
         self.token = root / "chat.token"
         self.token.write_text(self.secret + "\n", encoding="ascii")
-        self.db = root / "state" / "coverage.sqlite"
         self.config = dict(
             operator="consumer:chat:CHAT_READ",
             deployment="test",
             view_id="personal",
             actor=dict(issuer="chat.local", subject="alice"),
             port=unused_port(),
-            db=str(self.db),
             token_file=str(self.token),
+            **binding,
         )
 
     @staticmethod
@@ -65,6 +68,7 @@ class ChatRunner(unittest.TestCase):
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             encoding="utf-8",
+            env={k: v for k, v in os.environ.items() if not k.startswith("LOOM_")},
         ) as proc:
             try:
                 config = dict(self.config, **changes)
@@ -74,20 +78,25 @@ class ChatRunner(unittest.TestCase):
                 if proc.poll() is None:
                     proc.kill()
 
-    def ready(self, proc):
+    def packet(self, proc):
         output = queue.Queue()
         threading.Thread(target=lambda: output.put(proc.stdout.readline()), daemon=True).start()
         line = output.get(timeout=5)
         self.assertNotIn(self.secret, line)
-        reply = json.loads(line)
+        return json.loads(line)
+
+    def ready(self, proc):
+        reply = self.packet(proc)
         self.assertEqual((reply["type"], reply["protocol"]), ("ready", 1))
         self.assertEqual(len(reply["handlers"]), 11)
+        runtime.probe(f"http://{LOCAL}:{self.config['port']}/health", wait=5)
 
     def finish(self, proc, success=True):
         code = proc.wait(timeout=5)
         out, err = proc.stdout.read(), proc.stderr.read()
-        self.assertNotIn(self.secret, out + err)
-        self.assertNotIn(str(self.token), out + err)
+        for sensitive in (self.secret, str(self.token), self.db, os.environ["LOOM_REDIS_URL"],
+                          self.config["database_url_file"], self.config["redis_url_file"]):
+            self.assertNotIn(sensitive, out + err)
         self.assertEqual(code == 0, success, err)
         if not success:
             self.assertEqual(out, "")
@@ -105,10 +114,30 @@ class ChatRunner(unittest.TestCase):
             denied, created = self.finish(proc)
             self.assertEqual(denied["error"]["code"], "CHAT_UNAVAILABLE")
             self.assertEqual(created["result"]["members"][0]["actor"], self.config["actor"])
-        with closing(sqlite3.connect(self.db)) as coverage:
-            self.assertIsNotNone(coverage.execute("SELECT view FROM coverage WHERE scope=''").fetchone())
-        with closing(sqlite3.connect(self.db.with_name("chat.sqlite"))) as db:
+        with psycopg.connect(self.db) as db:
+            self.assertIsNotNone(db.execute("SELECT view FROM coverage WHERE scope=''").fetchone())
             self.assertEqual(db.execute("SELECT title FROM scopes").fetchall(), [("协作",)])
+
+    def test_shared_stream_only_receives_committed_event_id(self):
+        stream = self.config["redis_stream"]
+        with self.start() as proc:
+            self.ready(proc)
+            context = dict(access_identity=self.config["operator"])
+            self.send(proc, dict(type="invoke", handler="create_group", call_id="create",
+                                 context=context, input=dict(title="协作")))
+            scope = self.packet(proc)["result"]["scope_id"]
+            self.send(proc, dict(type="invoke", handler="send_message", call_id="send", context=context,
+                                 input=dict(scope_id=scope, content=dict(text="private"))))
+            reply = self.packet(proc)
+            if reply["type"] == "publish":
+                reply = self.packet(proc)
+            self.assertEqual(reply["type"], "result")
+            rows = self.redis.xread({stream: "0-0"}, block=5000, count=1)
+            with psycopg.connect(self.db) as db:
+                event, = db.execute("SELECT id FROM core_events WHERE ns='chat'").fetchall()
+            self.assertEqual(rows[0][1][0][1], {b"event_id": event[0].encode()})
+            self.send(proc, dict(type="shutdown"))
+            self.finish(proc)
 
     def test_occupied_port_gets_no_connection(self):
         with socket.socket() as other:
@@ -137,7 +166,17 @@ class ChatRunner(unittest.TestCase):
                 probe.bind((LOCAL, self.config["port"]))
 
     def test_invalid_credentials_do_not_announce_ready_or_log_input(self):
+        for key in ("database_url_file", "redis_url_file"):
+            with self.start(**{key: "relative"}) as proc:
+                self.finish(proc, success=False)
+            path = Path(self.config[key])
+            original = path.read_text()
+            path.write_text("invalid " + self.secret)
+            with self.start() as proc:
+                self.finish(proc, success=False)
+            path.write_text(original)
         self.token.write_text(self.secret + " invalid", encoding="ascii")
         with self.start() as proc:
             self.finish(proc, success=False)
-        self.assertFalse(self.db.with_name("chat.sqlite").exists())
+        with psycopg.connect(self.db) as db:
+            self.assertIsNone(db.execute("SELECT to_regclass('scopes')").fetchone()[0])

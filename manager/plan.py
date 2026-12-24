@@ -258,6 +258,10 @@ def proposal(db, site, grant, action, args, *, project_record=None):
                     "dependency_in_use",
                 )
             if action in ("backup", "restore"):
+                # Chat's legacy directory is retained for migration checks
+                # only. A filesystem snapshot would omit all PostgreSQL data.
+                if slot.get("local_service") == "chat":
+                    require("db" in slot["units"]["chat"]["config"], "external_backup_required")
                 require(args["data"] in slot.get("data", {}), "unknown_data")
                 require(
                     dep["state"] == "stopped"

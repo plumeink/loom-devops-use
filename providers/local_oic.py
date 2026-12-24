@@ -182,10 +182,12 @@ def _reconcile(conf, intent, package, digest):
         return _cli(local, *args, **kwargs)
 
     status = call("status")
-    require(status.get("running") and status["instance_ref"] == "oic", "provider_offline")
-    host = status["status"]
-    require(host["host_id"] == local["host"] and host["channel_id"] == local["channel"],
-            "unexpected_host")
+    identity = status.get("instance_ref", status.get("service"))
+    require(status.get("running") and identity == "oic", "provider_offline")
+    host = status.get("status")
+    require(isinstance(host, dict)
+            and host.get("host_id") == local["host"]
+            and host.get("channel_id") == local["channel"], "unexpected_host")
 
     def installed():
         return call("inspect", package) is not None

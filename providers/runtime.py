@@ -75,6 +75,8 @@ def probe(url, wait=12, *, tls=None):
             with opener.open(url, timeout=1) as res:
                 if 200 <= res.status < 300:
                     return
+        except urllib.error.HTTPError as error:
+            error.close()
         except OSError:
             pass
         if time.monotonic() >= end:

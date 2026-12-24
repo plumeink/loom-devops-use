@@ -72,6 +72,19 @@ class RegistryBuild(unittest.TestCase):
         self.assertEqual(path.read_bytes(), data)
         self.assertEqual(json.loads((self.out / "manifest.json").read_bytes())["releases"], [first])
 
+    def test_chat_adapter_includes_its_dependencies_only(self):
+        self.source("loom-chat", {
+            "oiapp/app.yaml": "app: {code: loom-chat}\nruntime: {command: [python, worker.py]}",
+            "oiapp/worker.py": "import psycopg",
+            "requirements.txt": "psycopg[binary]>=3.2,<4\nredis>=5,<8\n",
+            "server.py": "unused",
+            "chat.sqlite": "old state",
+        })
+        release, = self.catalog("--only", "loom-chat", "--platform", "linux")
+        with zipfile.ZipFile(self.out / release["path"]) as z:
+            self.assertEqual(set(z.namelist()), {"app.yaml", "worker.py", "requirements.txt"})
+            self.assertIn(b"psycopg[binary]", z.read("requirements.txt"))
+
     def test_shared_modules_are_copied_without_sibling_apps(self):
         self.source("loom-oi-apps", {
             "apps/model-use/app.yaml": "app: {code: model-use}\nruntime: {command: [python, worker.py]}",

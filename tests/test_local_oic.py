@@ -28,6 +28,7 @@ class LocalOIC(unittest.TestCase):
         self.override = {}
         self.exact_absence = True
         self.package_queries = 0
+        self.status_identity = "service"
         self.lost = ""
         self.failed_run = False
         cli = patch.object(local_oic.subprocess, "run", side_effect=self.command)
@@ -56,7 +57,7 @@ class LocalOIC(unittest.TestCase):
         if cmd != "run":
             self.assertEqual(input, b"")
         if cmd == "status":
-            out = dict(instance_ref="oic", running=True, status=self.host)
+            out = dict({self.status_identity: "oic"}, running=True, status=self.host)
         elif cmd == "packages":
             self.package_queries += 1
             out = dict(apps=[], bundles=[])
@@ -204,6 +205,11 @@ class LocalOIC(unittest.TestCase):
         with self.assertRaisesRegex(Refusal, "source_changed"):
             self.action()
         self.assertEqual(self.effects, [])
+
+    def test_accepts_legacy_instance_identity(self):
+        self.status_identity = "instance_ref"
+        self.action()
+        self.assertEqual(self.effects, ["install", "run"])
 
     def test_instance_name_must_be_free_before_install(self):
         self.row = dict(instance_id="reader", package="other", autostart=False)
