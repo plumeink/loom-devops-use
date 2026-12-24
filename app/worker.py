@@ -1,4 +1,4 @@
-"""No Docker access. Map a trusted OIC identity and exact Service to a site grant."""
+"""No Docker access. Map a trusted OIC identity and explicit actions to a site grant."""
 
 import json
 import sys
@@ -6,13 +6,20 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-SERVICES = json.loads(Path(__file__).with_name("services.json").read_text("utf8"))
+ACTIONS = json.loads(Path(__file__).with_name("app.yaml").read_text("utf8"))["actions"]
+MAX_FRAME_BYTES = 1 << 20
 
 
 def emit(**packet):
-    sys.stdout.buffer.write(
-        json.dumps(packet, ensure_ascii=False, separators=(",", ":")).encode() + b"\n"
-    )
+    body = json.dumps(packet, ensure_ascii=False, separators=(",", ":")).encode() + b"\n"
+    if len(body) > MAX_FRAME_BYTES and packet.get("type") == "result":
+        packet = dict(
+            type="error",
+            call_id=packet.get("call_id"),
+            error=dict(code="RESULT_TOO_LARGE", message="result exceeds the frame budget"),
+        )
+        body = json.dumps(packet, ensure_ascii=False, separators=(",", ":")).encode() + b"\n"
+    sys.stdout.buffer.write(body)
     sys.stdout.buffer.flush()
 
 
@@ -23,15 +30,16 @@ class LocalOnly(urllib.request.HTTPRedirectHandler):
 
 def invoke(config, frame):
     ctx = frame["context"]
-    service = ctx["vmcp_id"]
+    ref = ctx["instance_ref"]
     name = frame["handler"]
     identity = ctx["access_identity"]
-    if not identity or name not in SERVICES.get(service, []):
+    if not identity or not ref or name not in ACTIONS:
         raise ValueError()
     (grant,) = [
         g
         for g in config["allowed_callers"]
-        if identity == g["identity"] and service == g["service"]
+        if identity == g["identity"] and ref == g["instance_ref"]
+        and isinstance(g["actions"], list) and name in g["actions"]
     ]
     path = Path(grant["grant_file"])
     if not path.is_absolute() or path.is_symlink():
@@ -61,14 +69,15 @@ def invoke(config, frame):
 
 def main():
     stream = sys.stdin.buffer
-    packet = json.loads(stream.readline(262144))
+    packet = json.loads(stream.readline(MAX_FRAME_BYTES))
     if packet.get("type") != "start" or packet.get("protocol") != 1:
         return 2
     config = packet["config"]
     emit(
         type="ready",
         protocol=1,
-        handlers=[a for group in SERVICES.values() for a in group],
+        handlers=list(ACTIONS),
+        result_formats=["json"],
     )
     for line in stream:
         frame = json.loads(line)

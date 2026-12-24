@@ -1,6 +1,6 @@
 """Build the same immutable proposal for preview, acceptance and the first executor step."""
 
-from manager import routing
+from manager import ingress, routing
 from manager.state import now
 from providers.runtime import config_for, resolve, root_for
 from sdk.contract import Refusal, digest, new, require
@@ -42,6 +42,8 @@ def proposal(db, site, grant, action, args, *, project_record=None):
     dep = members.get(existing)
     if existing:
         require(dep and grant.sees(dep), "not_found")
+    if dep and action != "set_ingress":
+        require(not ingress.infrastructure(site, dep), "infrastructure_managed")
     project = dep["project"] if dep else args["project"]
     envname = dep["environment"] if dep else args.get("environment")
     info = dict(project=project)
@@ -256,6 +258,10 @@ def proposal(db, site, grant, action, args, *, project_record=None):
                     "dependency_in_use",
                 )
             if action in ("backup", "restore"):
+                # Chat's legacy directory is retained for migration checks
+                # only. A filesystem snapshot would omit all PostgreSQL data.
+                if slot.get("local_service") == "chat":
+                    require("db" in slot["units"]["chat"]["config"], "external_backup_required")
                 require(args["data"] in slot.get("data", {}), "unknown_data")
                 require(
                     dep["state"] == "stopped"

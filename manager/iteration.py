@@ -22,7 +22,7 @@ def settings(db, lane):
     r, t = conf["registry"], conf["target"]
     fields(
         r,
-        "name url ois_id instance channel service write_service token_env read_token_env publisher source store artifact_origin",
+        "name url ois_id instance channel instance_ref token_env read_token_env publisher source store artifact_origin",
     )
     fields(t, "url ois_id token_env consumer_token_env channel host instance")
     for url in [r["url"], t["url"], r["artifact_origin"]]:
@@ -61,7 +61,7 @@ def settings(db, lane):
         and conf["actions"] == sorted(set(conf["actions"]))
         and conf["action"] in conf["actions"]
         and all(re.fullmatch("[a-z][a-z0-9_]{0,60}", a) for a in conf["actions"]),
-        "invalid_service",
+        "invalid_exports",
     )
     if "ra" in conf:
         ra = conf["ra"]
@@ -223,11 +223,11 @@ def receipt(db, lane, key):
 def record_calls(db, row, config):
     # Keep received OIS call/plan IDs and the verified version. Never write
     # arguments, tokens or unrestricted tool output to the execution log.
-    def record(service, action, call_id, result):
+    def record(ref, action, call_id, result):
         if action in ("list_apps", "get_host"):
             return
-        item = dict(service=service, action=action, call_id=call_id)
-        if service == "oic-" + config["target"]["host"]:
+        item = dict(instance_ref=ref, action=action, call_id=call_id)
+        if ref == "oic-" + config["target"]["host"]:
             item.update({k: result[k] for k in ("plan_id", "sha256") if result.get(k)})
         journal(db, row, "ois_receipt", **item)
 
@@ -392,7 +392,7 @@ def rollback(db, slot, row, conf, previous):
         from providers.ra import revoke
 
         intent = row["grant_intent"]
-        slot.update(member=intent["member"], toolset=intent["toolset"])
+        slot.update(member=intent["member"], choice=intent["choice"])
         revoke(slot, conf)
         journal(db, row, "new_grant_removed")
     if previous:

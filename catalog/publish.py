@@ -79,7 +79,7 @@ def submit(policy, entry):
     action = "publish_bundle" if entry["kind"] == "bundle" else "publish_package"
     ref = dict(store="releases", file_id=sha, size_bytes=entry["size_bytes"], sha256=sha)
     artifact = dict(file_ref=ref, url=policy["origin"] + "/" + sha + ".zip")
-    body = dict(service=policy["service"], action=action,
+    body = dict(instance_ref=policy["instance_ref"], action=action,
                 expected_source=dict(channel=policy["channel"], app="registry", action=action),
                 arguments=dict(manifest=entry["manifest"], artifact_ref=artifact))
     ctx = ssl.create_default_context(cafile=policy.get("ca"))

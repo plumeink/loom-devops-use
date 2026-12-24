@@ -72,15 +72,15 @@ def entries(data, proposal):
             z.read("worker.py").decode("utf8"),
         )
     doc = loads(manifest)
-    fields(doc, "version app runtime service actions")
+    fields(doc, "version app runtime exports actions")
     require(
         type(doc["version"]) is int
         and doc["version"] == 1
         and doc["app"] == dict(code=proposal["package"], version=proposal["version"])
         and doc["runtime"] == dict(command=["python3", "-B", "worker.py"])
-        and doc["service"] == proposal["service"]
+        and doc["exports"] == proposal["exports"]
         and type(doc["actions"]) is dict
-        and sorted(doc["actions"]) == proposal["service"]["actions"],
+        and sorted(doc["actions"]) == proposal["exports"]["actions"],
         "unexpected_manifest",
     )
     return {"app.yaml": manifest, "worker.py": worker}
@@ -94,12 +94,12 @@ def intake(db, config, request_id):
         "invalid_project_directory",
     )
     proposal = loads(regular(directory / ("request-" + request_id + ".json"), 65536))
-    fields(proposal, "request_id package version sha256 service action sample")
+    fields(proposal, "request_id package version sha256 exports action sample")
     fields(proposal["sample"], "input expected")
     require(
         proposal["request_id"] == request_id
         and proposal["package"] == name
-        and proposal["service"] == dict(name=name, actions=config["actions"])
+        and proposal["exports"] == dict(actions=config["actions"])
         and proposal["action"] == config["action"]
         and type(proposal["sample"]["input"]) is dict
         and isinstance(proposal["version"], str)
@@ -140,9 +140,9 @@ def publish(db, config, row):
     # The Registry guarantees exact duplicate publication returns the same
     # release. On a lost response independently resolve the fixed coordinate.
     try:
-        oic.service_call(
+        oic.instance_call(
             r,
-            r["write_service"],
+            r["instance_ref"],
             r["instance"],
             "publish_package",
             dict(manifest=manifest, artifact_ref=artifact),
@@ -150,9 +150,9 @@ def publish(db, config, row):
     except Refusal as error:
         if error.code != "outcome_unknown":
             raise
-    got = oic.service_call(
+    got = oic.instance_call(
         {**r, "token_env": r["read_token_env"]},
-        r["service"],
+        r["instance_ref"],
         r["instance"],
         "resolve_package",
         dict(**manifest, kind="app"),
@@ -184,14 +184,14 @@ def target(config, rows):
             package=p["package"],
             kind="app",
             publisher=r["publisher"],
-            service=r["service"],
+            instance_ref=r["instance_ref"],
             endpoint=r["url"],
             instance_id=r["ois_id"],
             size_bytes=row["bytes"],
         )
     return dict(
         **t,
-        service=rows[0]["proposal"]["service"],
+        exports=rows[0]["proposal"]["exports"],
         package=config["package"],
         releases=releases,
         registry_releases=origins,
@@ -210,9 +210,9 @@ def verify_host(conf, config):
 
 def probe(conf, row):
     p, check = row["proposal"], row["probe"]
-    result = oic.service_call(
+    result = oic.instance_call(
         {**conf, "token_env": conf["consumer_token_env"]},
-        p["package"],
+        oic.instance_ref(conf["channel"], conf["host"], conf["instance"], p["package"]),
         conf["instance"],
         p["action"],
         check["input"],

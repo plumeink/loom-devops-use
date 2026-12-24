@@ -1,6 +1,8 @@
 """Local packaging tests. No network, credentials or sibling repositories required."""
 import hashlib
 import json
+import subprocess
+import sys
 import tempfile
 import unittest
 import zipfile
@@ -70,6 +72,19 @@ class RegistryBuild(unittest.TestCase):
         self.assertEqual(path.read_bytes(), data)
         self.assertEqual(json.loads((self.out / "manifest.json").read_bytes())["releases"], [first])
 
+    def test_chat_adapter_includes_its_dependencies_only(self):
+        self.source("loom-chat", {
+            "oiapp/app.yaml": "app: {code: loom-chat}\nruntime: {command: [python, worker.py]}",
+            "oiapp/worker.py": "import psycopg",
+            "requirements.txt": "psycopg[binary]>=3.2,<4\nredis>=5,<8\n",
+            "server.py": "unused",
+            "chat.sqlite": "old state",
+        })
+        release, = self.catalog("--only", "loom-chat", "--platform", "linux")
+        with zipfile.ZipFile(self.out / release["path"]) as z:
+            self.assertEqual(set(z.namelist()), {"app.yaml", "worker.py", "requirements.txt"})
+            self.assertIn(b"psycopg[binary]", z.read("requirements.txt"))
+
     def test_shared_modules_are_copied_without_sibling_apps(self):
         self.source("loom-oi-apps", {
             "apps/model-use/app.yaml": "app: {code: model-use}\nruntime: {command: [python, worker.py]}",
@@ -87,6 +102,50 @@ class RegistryBuild(unittest.TestCase):
             self.assertEqual(z.read("store.py"), b"y = 2")
             command = yaml.safe_load(z.read("app.yaml"))["runtime"]["command"]
             self.assertIn("-B", command)
+            self.assertEqual(command[0], "python3")
+
+    def test_linux_build_leaves_windows_code_mode_for_the_native_runner(self):
+        self.source("loom-oi", {
+            "apps/code-mode/app.yaml": "app: {code: code-mode}\nruntime: {command: [./loom-code-mode]}",
+        })
+        with patch.object(build.sys, "platform", "linux"), patch.object(build, "native", return_value=b"worker") as native:
+            release, = self.catalog("--only", "code-mode")
+            self.assertEqual(release["manifest"]["platform"], "linux")
+            self.assertEqual(native.call_count, 1)
+            self.assertEqual(native.call_args.args[2], "linux")
+            excluded = json.loads((self.out / "manifest.json").read_bytes())["excluded"]
+            self.assertIn("loom-oi/apps/code-mode/windows", {item["source"] for item in excluded})
+            with self.assertRaisesRegex(ValueError, "Windows MSVC"):
+                self.catalog("--only", "code-mode", "--platform", "windows")
+
+    def test_windows_code_mode_zip_requires_ready_and_real_execution(self):
+        # Run a protocol fixture from the staged ZIP on any test host.
+        popen = subprocess.Popen
+
+        def run_fixture(command, **kwargs):
+            return popen([sys.executable, "-I", *command], **kwargs)
+
+        worker = """import json
+start = json.loads(input())
+assert start['type'] == 'start' and start['protocol'] == 1
+print(json.dumps(dict(type='ready', protocol=1, handlers=['execute'])), flush=True)
+call = json.loads(input())
+assert call['type'] == 'invoke' and call['handler'] == 'execute' and call['input']['code'] == 'return 6*7'
+print(json.dumps(dict(type='result', call_id=call['call_id'], result=ANSWER)), flush=True)
+"""
+        manifest = dict(publisher="fixture", name="code-mode", platform="windows", arch="amd64", version="1.2.3")
+        files = {"app.yaml": (b"app: {code: code-mode}\nruntime: {command: [./loom-code-mode.exe]}", 0o644)}
+        self.out.mkdir()
+        with patch.object(subprocess, "Popen", side_effect=run_fixture):
+            for source, message in (("raise SystemExit(1)", "during start"),
+                                    (worker.replace("ANSWER", "0"), "failed to execute")):
+                files["loom-code-mode.exe"] = (source.encode(), 0o755)
+                with self.assertRaisesRegex(RuntimeError, message):
+                    build.save_zip(self.out, "app", manifest, files)
+                self.assertFalse(list(self.out.rglob("*.zip")))
+            files["loom-code-mode.exe"] = (worker.replace("ANSWER", "42").encode(), 0o755)
+            release = build.save_zip(self.out, "app", manifest, files)
+            self.assertTrue((self.out / release["path"]).is_file())
 
     def test_bundle_has_same_bytes_and_pins_as_platform_packages(self):
         files = {"go.mod": "", "go.sum": "", "internal/protocol/protocol.go": "",
@@ -134,8 +193,10 @@ class RegistryBuild(unittest.TestCase):
     def test_manifest_preserves_json_names_and_open_values(self):
         magpie = build.app_document("app: {code: magpie-use}\nproperties: {on: {default: false}}")
         self.assertEqual(magpie["properties"], {"on": {"default": False}})
-        episode = {"properties": {"summary": {"type": "string"}, "tags": {}},
-                   "additionalProperties": False}
+        with self.assertRaisesRegex(ValueError, "service"):
+            build.app_document("app: {code: old}\nservice: {name: old}")
+        episode = {"properties": {"summary": {"type": "string"}},
+                   "patternProperties": {"^tags$": {}}, "additionalProperties": False}
         memory = build.app_document(json.dumps({"app": {"code": "memory-use"}, "actions": {
             "record_experience": {"input_schema": {"properties": {"episode": episode}}}}}))
         result = memory["actions"]["record_experience"]["input_schema"]["properties"]["episode"]

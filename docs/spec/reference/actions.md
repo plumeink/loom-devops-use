@@ -17,9 +17,9 @@ Agent 默认只看有权使用的目标、动作和简短摘要。工具说明�
 
 搜索“安装已有版本”时，`deploy` 的说明要同时展示它的预检参数和确认方式。宿主只展开当前动作对应的 `input` 结构，不要求模型先阅读其余变更。缺参时一次列全缺项，并给出获准的查询入口。已经拿到引用时可跳过发现步骤。
 
-## 五个 Service
+## 五组动作
 
-以下各表是成员白名单。按[发布与授权边界](../architecture/deployment.md#services)从同一实例发布。动作名在五组中唯一。读权限也按项目、环境、部署及数据类别限制。
+以下各表是成员白名单。按[发布与授权边界](../architecture/deployment.md#services)对同一实例授权。动作名在五组中唯一。读权限也按项目、环境、部署及数据类别限制。
 
 参数表中 `?` 表示可省略。`target` 取 `{project}`、`{environment}` 或 `{deployment}` 之一，值使用发现结果中的稳定引用。下文直接出现的同名参数也使用这种引用。`deployment` 详情自带项目与环境，无需模型重复填写。列表可附 `limit` 和 `cursor`，默认 10 项，最多 50 项。游标绑定身份、查询与范围，翻页重新核权。
 
@@ -35,6 +35,8 @@ Agent 默认只看有权使用的目标、动作和简短摘要。工具说明�
 | `preflight` | `action, input` | 仅预览下表中 13 个变更动作。按动作校验对应结构，返回影响、阻塞项、审批要求和可执行时的 `plan_ref`。不构建、不申请资源、不改目标 |
 
 网络查询沿用三类 `target`。`discover` 可按域名查部署，`status` 展示可用端点、域名范围、线路、入口修订及实际健康。`diagnose` 定位故障层，`history(kind=operation)` 追溯入口差异，`get_operation` 给出验收过的地址和未完成原因。见[网络回执](ingress.md#observe)。
+
+部署的 `services` 列出 Compose 子服务与非 Compose 的 OIC 单元；`unit_versions` 按单元名给出 `kind`、不可变 `digest`、包 `version`、`repository`、`commit` 与 `provenance_status`（`verified` / `partial` / `unverified`）。部署级 `version` 是发布快照，不代表任何子服务的版本。来源登记见[登记服务来源](../../running.md#登记服务来源)。
 
 #### 首次部署时如何选择版本和位置
 

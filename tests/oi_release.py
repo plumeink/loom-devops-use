@@ -1,4 +1,4 @@
-"""Isolated end-to-end package publishing through the OIC management service.
+"""Isolated end-to-end package publishing through the OIC management instance.
 
 Run ONLY in a network-disabled, non-root container. Accepts the two-file
 example created by One; the runtime executes the application being tested.
@@ -111,10 +111,10 @@ def run(root, project, consumer=None, upgrade=None):
                     credential_env="LINK",
                     management_actions=actions,
                     management_credential_env="MANAGE",
-                    publish_services=["rhythm-use"],
-                    publish_credential_env="USE",
                 )
             ),
+            instance_grants=[dict(channel="studio", app="meter", actions=["measure"],
+                                  access=dict(credential_env="USE"))],
         )
         (root / "link").write_text(keys["LINK"])
         client = dict(
@@ -155,7 +155,7 @@ def run(root, project, consumer=None, upgrade=None):
             token_env="LAB_CONTROL",
             package=package,
             instance="meter",
-            service=dict(name="rhythm-use", actions=["measure"]),
+            exports=dict(actions=["measure"]),
             releases=pinned,
         )
 
@@ -203,7 +203,7 @@ def run(root, project, consumer=None, upgrade=None):
         def measure(revised=False):
             raw = compact(
                 dict(
-                    service="rhythm-use",
+                    instance_ref=oic.instance_ref("studio", "studio", "meter", package),
                     action="measure",
                     arguments=dict(timestamps=[3, 4, 10, 14]),
                     expected_source=dict(

@@ -26,6 +26,9 @@ class LocalOIC(unittest.TestCase):
         self.view, self.row, self.effects = None, None, []
         self.host = dict(host_id="lab", channel_id="lab", connected=True)
         self.override = {}
+        self.exact_absence = True
+        self.package_queries = 0
+        self.status_identity = "service"
         self.lost = ""
         self.failed_run = False
         cli = patch.object(local_oic.subprocess, "run", side_effect=self.command)
@@ -54,10 +57,17 @@ class LocalOIC(unittest.TestCase):
         if cmd != "run":
             self.assertEqual(input, b"")
         if cmd == "status":
-            out = dict(service="oic", running=True, status=self.host)
+            out = dict({self.status_identity: "oic"}, running=True, status=self.host)
         elif cmd == "packages":
-            out = dict(apps=[self.view] if self.view else [])
+            self.package_queries += 1
+            out = dict(apps=[], bundles=[])
         elif cmd == "inspect":
+            if self.view is None:
+                message = ("NOT_FOUND: package not installed" if self.exact_absence
+                           else "provider unavailable")
+                error = dict(code="OIC_CLI_ERROR", message=f'local control: {{"error":"{message}"}}')
+                return subprocess.CompletedProcess(
+                    argv, 1, stderr=compact(dict(error=error)).encode())
             out = dict(self.view, instances=[self.row] if self.row else [],
                        references=["reader"] if self.row else [])
             out.update(self.override)
@@ -106,11 +116,11 @@ class LocalOIC(unittest.TestCase):
                             ready=active, registered=active, published=False)
             if cmd == "run" and self.failed_run:
                 # Captured with the Registry package and an invalid relative state_dir.
-                names = "search_packages get_package list_versions resolve_package search_bundles get_bundle"
+                names = "search_packages get_package list_versions resolve_package search_bundles get_bundle publish_package publish_bundle"
                 self.row.update(
                     ready=False, registered=False,
-                    service=dict(name="registry", actions=names.split(), auto_publish=False),
-                    revision="7c4d46734c1a4e49047cfa3ff49e6a245f04d21c2081eb44891842028730b69f",
+                    exports=dict(actions=names.split()),
+                    revision="f0bc6c1a18a3317507fb72cbc089f5785f4ebd4f3c9fb05e0a8b606394de750c",
                 )
                 return subprocess.CompletedProcess(argv, 1, stderr=b"worker failed")
             out = self.row
@@ -138,7 +148,30 @@ class LocalOIC(unittest.TestCase):
         self.action("undeploy")
         self.action("undeploy")
         self.assertEqual(self.effects[-3:], ["stop", "remove", "uninstall"])
+        self.assertEqual(self.package_queries, 0)
         self.assertFalse(receipt.exists())
+
+    def test_missing_package_requires_the_exact_cli_negative(self):
+        self.exact_absence = False
+        with self.assertRaisesRegex(Refusal, "^provider_failed$"):
+            self.action()
+        self.assertEqual(self.effects, [])
+        self.assertEqual(self.package_queries, 0)
+
+    def test_exact_negative_lookups_distinguish_packages_from_bundles(self):
+        package = compact(dict(error=dict(
+            code="OIC_CLI_ERROR",
+            message='local control: {"error":"NOT_FOUND: package not installed"}',
+        ))).encode()
+        bundle = compact(dict(error=dict(
+            code="OIC_CLI_ERROR",
+            message='local control: {"error":"NOT_FOUND: bundle not installed"}',
+        ))).encode()
+        self.assertTrue(local_oic._not_installed(package, "registry"))
+        self.assertTrue(local_oic._not_installed(bundle, "bundle:workspace"))
+        self.assertFalse(local_oic._not_installed(package, "bundle:workspace"))
+        self.assertFalse(local_oic._not_installed(bundle, "registry"))
+        self.assertFalse(local_oic._not_installed(b"diagnostic", "registry"))
 
     def test_foreign_or_modified_instance_denies_even_stop(self):
         self.action()
@@ -159,7 +192,7 @@ class LocalOIC(unittest.TestCase):
             with self.subTest(key=key), patch.dict(target, {key: value}), self.assertRaises(Refusal):
                 self.action("undeploy")
         with patch.dict(self.local, state_dir=str(self.root / "other")), self.assertRaisesRegex(
-            Refusal, "unexpected_package"
+            Refusal, "explicit_adoption_required"
         ):
             self.action()
         self.assertEqual(self.effects, before)
@@ -170,6 +203,12 @@ class LocalOIC(unittest.TestCase):
         self.cli.assert_not_called()
         Path(self.conf["releases"][self.version]).write_text("changed")
         with self.assertRaisesRegex(Refusal, "source_changed"):
+            self.action()
+        self.assertEqual(self.effects, [])
+
+    def test_rejects_legacy_status_identity(self):
+        self.status_identity = "instance_ref"
+        with self.assertRaisesRegex(Refusal, "provider_offline"):
             self.action()
         self.assertEqual(self.effects, [])
 
@@ -216,6 +255,27 @@ class LocalOIC(unittest.TestCase):
         ):
             self.action("probe")
         self.assertEqual(self.effects, ["install", "run"])
+
+    def test_exact_existing_instance_can_be_adopted_without_mutation(self):
+        self.action()
+        receipt, = Path(self.local["state_dir"]).glob("*.json")
+        receipt.unlink()
+        self.effects.clear()
+        self.conf["adoption"] = dict(sha256=self.view["sha256"], revision=self.row["revision"])
+        self.action()
+        self.assertEqual(self.effects, [])
+        self.assertTrue(receipt.exists())
+
+    def test_adoption_requires_exact_live_fingerprint(self):
+        self.action()
+        receipt, = Path(self.local["state_dir"]).glob("*.json")
+        receipt.unlink()
+        self.effects.clear()
+        self.conf["adoption"] = dict(sha256=self.view["sha256"], revision="0" * 64)
+        with self.assertRaisesRegex(Refusal, "unexpected_instance"):
+            self.action()
+        self.assertEqual(self.effects, [])
+        self.assertFalse(receipt.exists())
 
     def test_redacted_failure(self):
         self.cli.side_effect = None

@@ -47,6 +47,13 @@ def validate(conf, package, digest):
     for key in (package, conf["instance"]):
         require(len(key) <= 64 and key not in ("oic", "workspace") and not key.startswith("wi_"),
                 "bad_reference")
+    adoption = conf.get("adoption")
+    require(adoption is None or (
+        isinstance(adoption, dict)
+        and set(adoption) == {"sha256", "revision"}
+        and _hex(adoption["sha256"])
+        and _hex(adoption["revision"])
+    ), "invalid_adoption")
 
 
 def _execution(local):
@@ -84,6 +91,8 @@ def _cli(local, *args, settings=None):
     except OSError:
         raise Refusal("provider_offline") from None
     if result.returncode:
+        if args[0] == "inspect" and _not_installed(result.stderr, args[1]):
+            return None
         # The CLI wraps loopback errors in one generic code. Only this exact
         # negative lookup proves an instance name is free, including stopped apps.
         if args[:2] == ("app", "inspect") and loads(result.stderr).get("error") == {
@@ -94,6 +103,19 @@ def _cli(local, *args, settings=None):
     result = loads(result.stdout)
     require(isinstance(result, dict), "invalid_provider_response")
     return result
+
+
+def _not_installed(raw, package):
+    """Accept only the CLI's exact negative package/bundle lookup."""
+    kind = "bundle" if package.startswith("bundle:") else "package"
+    expected = {
+        "code": "OIC_CLI_ERROR",
+        "message": f'local control: {{"error":"NOT_FOUND: {kind} not installed"}}',
+    }
+    try:
+        return loads(raw).get("error") == expected
+    except (ValueError, TypeError, Refusal):
+        return False
 
 
 def _save(path, record):
@@ -113,8 +135,11 @@ def _transition_revision(row, settings, previous):
     state = dict(name=row["instance_id"], package=row["package"], owner="local", autostart=False)
     if settings:
         state["config"] = loads(compact(settings))  # Go sorts map keys, not struct fields.
-    if service := row.get("service"):
-        state["service"] = dict(name=service["name"], actions=service["actions"], auto_publish=False)
+    if exports := row.get("exports"):
+        state["exports"] = {}
+        if exports.get("instance_ref"):
+            state["exports"]["instance_ref"] = exports["instance_ref"]
+        state["exports"]["actions"] = exports["actions"]
 
     def revision(running, prior):
         state.update(autostart=running, revision=prior)
@@ -157,13 +182,14 @@ def _reconcile(conf, intent, package, digest):
         return _cli(local, *args, **kwargs)
 
     status = call("status")
-    require(status.get("running") and status["service"] == "oic", "provider_offline")
-    host = status["status"]
-    require(host["host_id"] == local["host"] and host["channel_id"] == local["channel"],
-            "unexpected_host")
+    require(status.get("running") and status.get("service") == "oic", "provider_offline")
+    host = status.get("status")
+    require(isinstance(host, dict)
+            and host.get("host_id") == local["host"]
+            and host.get("channel_id") == local["channel"], "unexpected_host")
 
     def installed():
-        return any(item.get("name") == package for item in call("packages")["apps"])
+        return call("inspect", package) is not None
 
     def check_instance(row):
         require(row["instance_id"] == instance and row["package"] == package
@@ -227,6 +253,25 @@ def _reconcile(conf, intent, package, digest):
 
     old, row = None, None
     if installed():
+        if not record:
+            adoption = conf.get("adoption")
+            require(adoption and intent == "apply", "explicit_adoption_required")
+            view = call("inspect", package)
+            rows = view.get("instances")
+            require(view.get("name") == package and not view.get("registry")
+                    and view.get("sha256") == adoption["sha256"]
+                    and view.get("source") == str(source)
+                    and isinstance(rows, list) and len(rows) == 1
+                    and view.get("references") == [instance]
+                    and source.resolve() == source and source.is_file()
+                    and snapshot(source.parent) == digest,
+                    "unexpected_package")
+            check_instance(rows[0])
+            require(rows[0]["revision"] == adoption["revision"], "unexpected_instance")
+            record.update(binding=binding,
+                          packages=[dict(digest=digest, sha256=adoption["sha256"])],
+                          revision=adoption["revision"])
+            _save(path, record)
         old, row = inspect()
     elif intent == "undeploy":
         path.unlink(missing_ok=True)

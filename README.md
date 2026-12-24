@@ -2,7 +2,7 @@
 
 Loom DevOps 的目标是让人和 Agent 用同一套发布记录管理普通项目、Loom 服务和应用依赖。给定一个项目和目标环境，应当能解释当前运行的版本、谁可以改变它、下一次发布会影响谁，以及失败时如何恢复。
 
-**已有可运行的站点管理器与独立 OIApp。** 五个 Service 共用 21 个 Action。管理器支持本机 Docker、Kit 组合的逐副本发布、目标 OIC 的应用管理和站点提供的适配程序。已验证一个站点的独占执行、自动恢复与离线维护。多主机执行权迁移、通用桌面供应和所有上游的自动维护仍需开发。详见[安装、使用和验证](docs/running.md)。
+**已有可运行的站点管理器与独立 OIApp。** 一个 OIApp 实例提供 21 个 Action，可按五组职责授权。管理器支持本机 Docker、Kit 组合的逐副本发布、目标 OIC 的应用管理和站点提供的适配程序。已验证一个站点的独占执行、自动恢复与离线维护。多主机执行权迁移、通用桌面供应和所有上游的自动维护仍需开发。详见[安装、使用和验证](docs/running.md)。
 
 **公网交付。** 管理员[登记可用域名、网关、线路和端点](docs/network-providers.md)后，Agent 发布时只需额外指定域名。已有部署可用 `set_ingress` 独立调整映射与负载。FRPS 离线时本地服务仍可先上线，公网验证通过后再返回可访问地址。见[交付验收与覆盖范围](docs/spec/goals/ingress.md)。
 
@@ -14,7 +14,7 @@ Loom DevOps 的目标是让人和 Agent 用同一套发布记录管理普通项�
 - [从网页部署 GitHub 项目](docs/console.md)只需提供公开仓库、运行环境和域名。站点管理员先[配置部署资源和授权](docs/spec/reference/projects.md#github-网页接入)。管理台还支持已有来源发布、调整副本、回滚和排查故障。
 - [One 项目发布](docs/iteration.md)说明离线申请、批准、Registry 分发、指定 Agent 验收、撤权与回退。维护者可以[按版本授权自动发布和持续探测](docs/iteration.md#supervision)。
 - [规范入口](docs/spec/README.md)汇总目标、架构和验收。
-- [Agent 调用契约](docs/spec/reference/actions.md)列出五个 Service 的 21 个 Action，含 `set_ingress`。
+- [Agent 调用契约](docs/spec/reference/actions.md)列出五组职责的 21 个 Action，含 `set_ingress`。
 - [域名、穿透与反向代理](docs/spec/architecture/ingress.md)说明流量如何从公网到达副本。[入口声明与变更](docs/spec/reference/ingress.md)给出部署和单独调整入口的参数。
 - [运行环境与依赖声明](docs/spec/reference/runtime.md)说明怎样选择宿主、独占沙盒、共享资源和已有设备。
 - [Minecraft 验收](docs/spec/goals/minecraft.md)从第一次分配电脑走到保留存档重建、独立升级与恢复。

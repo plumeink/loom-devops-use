@@ -3,7 +3,7 @@
 import json
 from pathlib import Path
 
-from sdk.contract import CALLS, CHANGES, GROUPS
+from sdk.contract import CALLS, CHANGES
 
 HELP = {
     "discover": "查找有权使用的项目、环境和部署，可按域名、节点或线路反查。需要版本和可选服务名时，单独传 include_choices=true",
@@ -32,7 +32,6 @@ HELP = {
 
 def generate():
     folder = Path(__file__).resolve().parents[1] / "app"
-    services = {k: v.split() for k, v in GROUPS.items()}
     output = {}
     for action, (required, optional) in CALLS.items():
         helptext = HELP[action]
@@ -71,10 +70,9 @@ def generate():
         runtime=dict(command=["python3", "-I", "-B", "-u", "worker.py"]),
         actions=output,
     )
-    for filename, result in (("app.yaml", manifest), ("services.json", services)):
-        (folder / filename).write_text(
-            json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf8"
-        )
+    (folder / "app.yaml").write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf8"
+    )
 
 
 if __name__ == "__main__":

@@ -18,6 +18,7 @@ import sys
 import tarfile
 import tempfile
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -85,8 +86,8 @@ APPS.update({
     "one-attention": App("loom-oi", "apps/rule-engine/attention", "python", ("worker.py",)),
     "workspace-bundle": App("loom-oi", "scripts/workspace", "bundle"),
     "scene-use": App("3d-scene-use", "oiapp", "python", ("worker.py",)),
-    "loom-chat": App("loom-chat", "oiapp", "python", ("worker.py",)),
-    "loom-devops": App("loom-devops-use", "app", "python", ("worker.py", "services.json")),
+    "loom-chat": App("loom-chat", "oiapp", "python", ("worker.py",), shared=("requirements.txt",)),
+    "loom-devops": App("loom-devops-use", "app", "python", ("worker.py",)),
     EVAL: App(EVAL, "app", "python", ("worker.py",)),
     "memory-use": App("loom-memory", ".", "python", (
         "memory_use.py", "memorylib/schema.sql", *(f"memorylib/{name}.py" for name in MEMORY_LIB))),
@@ -148,8 +149,10 @@ def native(src, language, platform, output):
                        cwd=src, check=True)
         return output.read_bytes()
 
+    if platform == "windows" and sys.platform != "win32":
+        raise ValueError("Windows Code Mode requires a native Windows MSVC runner")
     targets = {
-        "windows": "x86_64-pc-windows-msvc" if sys.platform == "win32" else "x86_64-pc-windows-gnu",
+        "windows": "x86_64-pc-windows-msvc",
         "linux": "x86_64-unknown-linux-musl" if sys.platform == "win32" else "x86_64-unknown-linux-gnu",
     }
     target = targets[platform]
@@ -160,8 +163,6 @@ def native(src, language, platform, output):
     rustflags = [f"--remap-path-prefix={src}=code-mode", "-C", "strip=symbols"]
     if target.endswith("msvc"):
         rustflags.extend(("-C", "link-arg=/Brepro"))
-    elif target.endswith("windows-gnu"):
-        rustflags.extend(("-C", "link-arg=-Wl,--no-insert-timestamp"))
     existing = env.get("CARGO_ENCODED_RUSTFLAGS")
     inherited = existing.split("\x1f") if existing else env.get("RUSTFLAGS", env.get(flags, "")).split()
     env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join([*inherited, *rustflags])
@@ -176,14 +177,8 @@ def yaml_bytes(data):
 
 def app_document(raw):
     doc = yaml.load(raw, Loader=ManifestLoader)
-    if doc["app"]["code"] == "memory-use":
-        # An episode has five unconstrained JSON properties. OIC requires a
-        # concrete type on every "properties" entry. Exact patternProperties
-        # retain all allowed values and keep additionalProperties: false.
-        episode = doc["actions"]["record_experience"]["input_schema"]["properties"]["episode"]
-        for key in ("actor", "action", "outcome", "timeline", "tags"):
-            if episode["properties"].get(key) == {}:
-                episode.setdefault("patternProperties", {})[f"^{key}$"] = episode["properties"].pop(key)
+    if "service" in doc:
+        raise ValueError("Legacy service declarations are not publishable. Declare exports.actions.")
     return doc
 
 
@@ -255,8 +250,8 @@ def package(src, name, recipe, platform, version, commit):
                     items[asset.relative_to(src).as_posix()] = asset
         if "-B" not in command:
             command.insert(1, "-B")  # No __pycache__ writes into the verified package.
-        if name in ("loom-devops", EVAL) and platform == "windows":
-            command[0] = "python"
+        if command[0] in {"python", "python3"}:
+            command[0] = "python" if platform == "windows" else "python3"
         if name == EVAL:
             # The isolated evaluator imports its library from the worker's
             # parent, and reads its own action declarations beside worker.py.
@@ -308,6 +303,45 @@ def bundle(src, version, packages, key):
     return files, pins
 
 
+def smoke_windows_code_mode(archive):
+    """Verify the packaged command and Lua runtime before exposing an immutable ZIP."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        with zipfile.ZipFile(archive) as z:
+            command = app_document(z.read("app.yaml"))["runtime"]["command"]
+            if command != ["./loom-code-mode.exe"]:
+                raise ValueError(f"Unexpected Windows Code Mode command: {command}")
+            z.extractall(root / "app")
+        binary = root / "app" / command[0]
+        # The worker dispatches asynchronously. Keep stdin open until it replies.
+        with ThreadPoolExecutor(max_workers=1) as reader, subprocess.Popen(
+            [binary], cwd=binary.parent, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            text=True, encoding="utf-8",
+        ) as worker:
+            def exchange(frame):
+                print(json.dumps(frame), file=worker.stdin, flush=True)
+                line = reader.submit(worker.stdout.readline).result(timeout=20)
+                if not line:
+                    raise RuntimeError(f"Code Mode exited during {frame['type']}: {worker.wait(timeout=5):#x}")
+                return json.loads(line)
+
+            try:
+                ready = exchange(dict(type="start", protocol=1, config=dict(state_dir=str(root / "state"))))
+                if ready.get("type") != "ready" or ready.get("protocol") != 1 or "execute" not in ready.get("handlers", []):
+                    raise RuntimeError(f"Code Mode failed to start: {ready}")
+                reply = exchange(dict(type="invoke", call_id="smoke", handler="execute",
+                                      input=dict(code="return 6*7"), context=dict(instance_ref="inst-ci", access_identity="smoke")))
+                if reply != dict(type="result", call_id="smoke", result=42):
+                    raise RuntimeError(f"Code Mode failed to execute: {reply}")
+                worker.stdin.close()
+                if worker.wait(timeout=5):
+                    raise RuntimeError(f"Code Mode exited with {worker.returncode:#x}")
+            finally:
+                if worker.poll() is None:
+                    worker.kill()
+        print("Windows Code Mode ZIP: ready, execute('return 6*7') = 42", flush=True)
+
+
 def save_zip(out, kind, manifest, files):
     # Stage on the output volume. Only expose complete archives, and never
     # overwrite a different release even if builders race on the same key.
@@ -322,6 +356,8 @@ def save_zip(out, kind, manifest, files):
                 entry.create_system = 3
                 entry.external_attr = (stat.S_IFREG | mode) << 16
                 z.writestr(entry, data, compress_type=zipfile.ZIP_DEFLATED, compresslevel=6)
+        if kind == "app" and manifest["name"] == "code-mode" and manifest["platform"] == "windows":
+            smoke_windows_code_mode(archive)
         size = archive.stat().st_size
         with archive.open("rb") as f:
             digest = hashlib.file_digest(f, "sha256").hexdigest()
@@ -356,6 +392,8 @@ def select_recipes(args, platforms, native_platform, exclusions):
                and any(p in app.platforms for p in platforms)}
     if "browser" in recipes and native_platform not in platforms:
         raise ValueError("Browser must build on its native Windows or Linux runner")
+    if "code-mode" in requested and native_platform != "windows" and "linux" not in platforms:
+        raise ValueError("Windows Code Mode requires a native Windows MSVC runner")
     if "computer-use-linux" in recipes:
         requested.discard("computer-use")
     if not recipes or requested - recipes.keys():
@@ -407,6 +445,9 @@ def build(args, work):
                 continue
             if app.worker == "browser" and platform != native_platform:
                 exclusions["loom-oi/apps/browser/" + platform] = "Build with --browser on a native runner."
+                continue
+            if key == "code-mode" and platform == "windows" and native_platform != "windows":
+                exclusions["loom-oi/apps/code-mode/windows"] = "Build on a native Windows MSVC runner."
                 continue
             commit, version = sources[app.repo]
             src = work / app.repo / app.folder

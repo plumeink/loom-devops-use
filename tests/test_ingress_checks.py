@@ -23,11 +23,13 @@ class PublicProbe(unittest.TestCase):
             path="/api",
             access="public",
             endpoint="web",
+            service="polaris-ra",
             ingress_id="ing-test",
         )
         self.dep = dict(ingress=[self.route], project="app", environment="prod")
         self.item = dict(
-            domain="app.example.com", sample="app.example.com", edge="east"
+            domain="app.example.com", sample="app.example.com", edge="east",
+            services=["polaris-ra"],
         )
 
     def test_wrong_path_or_content(self):
@@ -44,6 +46,24 @@ class PublicProbe(unittest.TestCase):
                 checks.business(self.site, self.dep, [self.item])
             self.assertEqual(req.call_count, 2)
             self.assertNotIn("business", self.item)
+
+    def test_receipts_name_the_assigned_service(self):
+        with patch.object(
+            checks, "_request", return_value=(200, "ing-test", b"marker")
+        ):
+            checks.business(self.site, self.dep, [self.item])
+        self.assertEqual(self.item["services"], ["polaris-ra"])
+        self.assertEqual(
+            self.item["requests"],
+            [dict(ingress_id="ing-test", service="polaris-ra", status=200, path="/api")],
+        )
+
+    def test_stale_service_inventory_is_rejected_before_probing(self):
+        self.item["services"] = ["stale"]
+        with patch.object(checks, "_request") as req:
+            with self.assertRaisesRegex(Refusal, "service_assignment_mismatch"):
+                checks.business(self.site, self.dep, [self.item])
+            req.assert_not_called()
 
     def test_directory_probe_preserves_one_final_slash_and_route_boundary(self):
         with patch.object(checks, "_request", return_value=(200, "ing-test", b"marker")) as req:

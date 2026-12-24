@@ -116,6 +116,43 @@ class Network(unittest.TestCase):
         nw.commit(self.site, nw.plan(self.site, [route(edges=("west",))], []), [])
         self.assertFalse(self.cf.rows)
 
+    def test_dns_receipt_records_assigned_services(self):
+        self.network["local_only"] = True
+        p = nw.plan(self.site, [], [
+            route(service="ra"), route(path="/api", service="api")
+        ])
+        self.assertEqual(p["checks"], [dict(
+            domain=HOST, edges=["east"], strategy="single", services=["api", "ra"]
+        )])
+        with patch.object(nw, "_dns_ready", return_value=True):
+            rows = nw.verify(self.site, p)
+        self.assertEqual(rows[0]["services"], ["api", "ra"])
+
+    def test_dns_command_receives_service_assignment(self):
+        self.network["zones"][0]["provider"] = "managed"
+        self.network["dns_providers"]["managed"] = {
+            "kind": "command", "argv": [sys.executable, "-B", "-c", "pass"],
+        }
+        routes = [route(service="ra"), route(path="/api", service="api")]
+        state = {"revision": "0" * 64}
+
+        def adapter(conf, action, step, **options):
+            wanted.append(step)
+            if action == "check":
+                return state["revision"], state["revision"] == "0" * 64
+            state["revision"] = "1" * 64
+            return state["revision"], True
+
+        wanted = []
+        with patch.object(nw, "_adapter", side_effect=adapter):
+            p = nw.plan(self.site, [], routes)
+            nw.commit(self.site, p, self.journal)
+        self.assertEqual(
+            [step["desired"]["services"] for step in wanted],
+            [["api", "ra"], ["api", "ra"], ["api", "ra"]],
+        )
+        self.assertEqual(p["commit"][0]["services"], ["api", "ra"])
+
     def test_rollback_does_not_replace_operator_changes(self):
         p = nw.plan(self.site, [], [route()])
         nw.commit(self.site, p, self.journal)

@@ -33,6 +33,15 @@ def business(site, dep, observations):
         dep["project"]
     ]
     for row in observations:
+        services = sorted({
+            service
+            for route in dep["ingress"]
+            if not route.get("deny") and route.get("domain") == row["domain"]
+            for service in (route.get("service", route.get("endpoint")),)
+            if service is not None
+        })
+        if "services" in row:
+            require(set(row["services"]) == set(services), "service_assignment_mismatch")
         edge = site["network"]["edges"][row["edge"]]
         verified = []
         for route in dep["ingress"]:
@@ -87,6 +96,11 @@ def business(site, dep, observations):
                 and probe.get("contains", "").encode() in body,
                 "business_not_ready",
             )
-            verified.append(dict(ingress_id=actual, status=status, path=target))
+            verified.append(dict(
+                ingress_id=actual,
+                service=route.get("service", route.get("endpoint")),
+                status=status,
+                path=target,
+            ))
         require(verified, "missing_probe")
-        row.update(business="passed", requests=verified)
+        row.update(services=services, business="passed", requests=verified)

@@ -23,6 +23,7 @@ import time
 SAMPLE = {"timestamps": [17, 22, 51, 56]}
 EXPECTED = dict(intervals=[5, 29, 5], max_interval=29, total_ms=39)
 REGISTRY = "http://127.0.0.1:39680"
+REGISTRY_REF = "inst-" + sha256(b'["studio","studio","registry","registry"]').hexdigest()[:30]
 ARCHIVES = "http://127.0.0.1:39681/"
 
 
@@ -42,7 +43,7 @@ def approve_plan(plan, sha):
             or plan["arch"] != "amd64" or compact(plan["input"]) != compact(SAMPLE)
             or not origin["instance_id"] or origin["endpoint"] != REGISTRY
             or origin["name"] != "lab" or origin["publisher"] != "team"
-            or origin["kind"] != "app" or origin["service"] != "registry"
+            or origin["kind"] != "app" or origin["instance_ref"] != REGISTRY_REF
             or origin["package"] != "rhythm-use" or origin["version"] != "2.0.0"):
         raise ValueError("The operator check differs from the approved Windows test")
 
@@ -52,7 +53,7 @@ def measure(plan, call):
     pkg = json.loads(call("inspect", "rhythm-use"))
     observed = pkg["registry"]
     origin = {key: observed[key] for key in (
-        "instance_id", "endpoint", "name", "publisher", "kind", "service",
+        "instance_id", "endpoint", "name", "publisher", "kind", "instance_ref",
         "package", "version", "size_bytes",
     )}
     report = dict(

@@ -1,10 +1,15 @@
 """One submission path for the CLI, the management UI and OI."""
 
+import re
+from pathlib import Path
+
 from manager import routing, ingress
 from manager.catalog import annotate, link_choices
 from manager.plan import active, deployment_ref, preview, recheck
+from manager.provenance import source_for_project
 from manager.state import Grant, now, page, public
-from sdk.contract import CHANGES, SERVICE, Refusal, check, digest, label, new, require
+from sdk.contract import CHANGES, ACTION_GROUP, Refusal, check, digest, label, new, require
+from sdk.manifest import read_document
 
 
 def visible(grant, record):
@@ -169,7 +174,7 @@ def deployment_choices(site, grant, projects, deployments):
     return dict(
         sources=sources,
         slots=slots,
-        actions=[a for a in SERVICE if grant.has("actions", a)],
+        actions=[a for a in ACTION_GROUP if grant.has("actions", a)],
         intents=[i for i in intents if grant.has("intents", i)],
     )
 
@@ -199,6 +204,15 @@ def discover(db, site, grant, args):
                     item[k] = data[k]
             if data.get("removed") or not grant.sees(item):
                 continue
+            if kind == "deployment" and ingress.infrastructure(site, data):
+                item["infrastructure"] = True
+                display = (
+                    site["environments"][data["environment"]]["ingress"]["projects"]
+                    .get(data["project"], {})
+                    .get("display_name")
+                )
+                if display:
+                    item["name"] = display
             if any(
                 item.get(k, args[k]) != args[k]
                 for k in ("project", "environment")
@@ -215,6 +229,8 @@ def discover(db, site, grant, args):
                 routes = routing.paths(site, data)
                 item.update(
                     domains=sorted(hosts),
+                    routes=routes,
+                    route_services=sorted({r["service"] for r in routes}),
                     ingress_status=data.get("ingress_status"),
                     edges=sorted({e for r in routes for e in r["edges"]}),
                     tunnels=sorted({t for r in routes for t in r["tunnels"]}),
@@ -224,6 +240,12 @@ def discover(db, site, grant, args):
                 or q in str(item).casefold()
                 or any(ingress.matches(h, q.rstrip(".")) for h in hosts)
             ):
+                if kind == "deployment":
+                    services, unit_versions = deployment_units(db, site, data)
+                    if services:
+                        item["services"] = services
+                    if unit_versions:
+                        item["unit_versions"] = unit_versions
                 rows.append(dict(item, kind=kind))
     result = page(rows, grant.actor, args)
     if (
@@ -367,6 +389,20 @@ def query(db, site, grant, action, args):
             }
         )
     if kind == "deployment":
+        if ingress.infrastructure(site, answer):
+            answer["infrastructure"] = True
+            display = (
+                site["environments"][answer["environment"]]["ingress"]["projects"]
+                .get(answer["project"], {})
+                .get("display_name")
+            )
+            if display:
+                answer["name"] = display
+        services, unit_versions = deployment_units(db, site, answer)
+        if services:
+            answer["services"] = services
+        if unit_versions:
+            answer["unit_versions"] = unit_versions
         if answer.get("ingress"):
             answer["routes"] = routing.paths(site, answer)
         answer.pop("versions", None)
@@ -383,6 +419,134 @@ def query(db, site, grant, action, args):
         oid for oid, v in db.pending().items() if v.get(kind) == key and grant.sees(v)
     ]
     return answer
+
+
+_ARTIFACT = re.compile(r"(?:sha256:)?[0-9a-f]{64}")
+
+
+def _provenance(site, project, digest):
+    """Return the registered source of one immutable artifact and how far it is verified."""
+    source = source_for_project(site, project)
+    record = source.get("provenance", {}).get(digest) if isinstance(source, dict) else None
+    if not isinstance(record, dict) or record.get("digest") != digest:
+        return {}, "unverified"
+    if record.get("repository") and record.get("commit"):
+        return record, "verified"
+    return record, "partial" if record.get("repository") else "unverified"
+
+
+def _unit(
+    site, project, kind, digest, *, package=None, version=None, members=None,
+    host=None, channel=None,
+):
+    record, status = _provenance(site, project, digest)
+    item = dict(kind=kind, digest=digest, provenance_status=status)
+    if package:
+        item["package"] = package
+    if host and channel:
+        item.update(host=host, channel=channel)
+    if version is not None:
+        item["version"] = str(version)
+    elif record.get("version"):
+        item["version"] = str(record["version"])
+    if members:
+        item["members"] = list(members)
+    for key in ("repository", "commit", "source_path", "package_sha256", "note"):
+        if record.get(key):
+            item[key] = record[key]
+    return item
+
+
+def deployment_units(db, site, deployment):
+    """Per-unit identity. The deployment revision never stands in for a unit version."""
+    release = db.get("release", deployment.get("release_id"), False)
+    if not isinstance(release, dict) or not isinstance(release.get("spec"), dict):
+        return [], {}
+    spec = release["spec"]
+    project = release.get("project") or deployment.get("project")
+    compose = spec.get("compose")
+    if isinstance(compose, dict):
+        steps = compose.get("steps")
+        if not isinstance(steps, list):
+            return [], {}
+        artifacts = release.get("artifacts")
+        artifacts = artifacts if isinstance(artifacts, dict) else {}
+        services, versions = [], {}
+        for step in steps:
+            if not isinstance(step, dict) or "service" not in step:
+                continue
+            name = step["service"]
+            services.append(name)
+            digest = artifacts.get(name, step.get("image"))
+            if isinstance(digest, str) and _ARTIFACT.fullmatch(digest):
+                versions[name] = _unit(site, project, "compose", digest)
+        return services, versions
+    document = spec.get("document")
+    if not isinstance(document, dict):
+        return [], {}
+    units = document.get("units")
+    artifacts = document.get("artifacts")
+    sequence = spec.get("sequence")
+    if not isinstance(units, dict) or not isinstance(artifacts, dict):
+        return [], {}
+    if not isinstance(sequence, list):
+        sequence = list(units)
+    slot = (
+        site.get("environments", {})
+        .get(deployment.get("environment", ""), {})
+        .get("slots", {})
+        .get(deployment.get("name", ""), {})
+    )
+    configured = slot.get("units")
+    if not isinstance(configured, dict):
+        configured = {}
+    services, versions = [], {}
+    for name in sequence:
+        unit = units.get(name)
+        if not isinstance(unit, dict) or unit.get("provider") != "oic":
+            continue
+        artifact = artifacts.get(unit.get("artifact"))
+        conf = configured.get(name)
+        if not isinstance(artifact, dict) or not isinstance(conf, dict):
+            continue
+        services.append(name)
+        digest = artifact.get("version")
+        if not (isinstance(digest, str) and _ARTIFACT.fullmatch(digest)):
+            continue
+        version = None
+        releases = conf.get("releases")
+        if isinstance(releases, dict):
+            path = releases.get(digest)
+            if isinstance(path, str) and path:
+                try:
+                    manifest = read_document(Path(path))
+                    for section in ("app", "bundle"):
+                        value = (manifest.get(section) or {}).get("version")
+                        if value is not None:
+                            version = value
+                            break
+                except (OSError, ValueError, Refusal, AttributeError):
+                    version = None
+        package = artifact.get("package")
+        bundle = isinstance(package, str) and package.startswith("bundle:")
+        members = conf.get("bundle_packages") if bundle else None
+        local = conf.get("local") if isinstance(conf.get("local"), dict) else {}
+        versions[name] = _unit(
+            site,
+            project,
+            "bundle" if bundle else "oiapp",
+            digest,
+            package=package,
+            version=version,
+            members=members if isinstance(members, list) else None,
+            host=conf.get("host") or local.get("host"),
+            channel=conf.get("channel") or local.get("channel"),
+        )
+    return services, versions
+
+
+def compose_services(db, deployment):
+    return deployment_units(db, {}, deployment)[0]
 
 
 def call(db, actor, action, args, request=None):
