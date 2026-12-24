@@ -44,6 +44,8 @@ class FakeDB:
 
     def execute(self, statement, params):
         self.deleted.append(params)
+        if statement.startswith("DELETE FROM loom_devops.documents"):
+            self.deployments.pop(params[1], None)
 
 
 class RehomeBundle(unittest.TestCase):
