@@ -370,10 +370,11 @@ def render(routes, config):
     port = config.get("listen", 8080)
     pid_file = config.get("pid_file", "/tmp/loom-gateway.pid")
     kind = config.get("kind", "docker")
+    host_mode = kind == "systemd"
     require(type(port) is int and 0 < port <= 65535, "invalid_listener")
     _path(pid_file)
     require(kind in ("docker", "systemd"), "invalid_gateway_kind")
-    if kind == "systemd":
+    if host_mode:
         require(
             "container" not in config
             and re.fullmatch(r"[A-Za-z0-9@._-]+\.service", config.get("unit", ""))
@@ -391,7 +392,11 @@ def render(routes, config):
         require(isinstance(item, dict), "invalid_unix_listener")
         require(set(item) == {"path", "upstream"}, "invalid_unix_listener")
         path = _path(item["path"])
-        require(path.startswith("/run/") and path not in seen_unix, "invalid_unix_listener")
+        require(
+            (host_mode or path.startswith("/run/"))
+            and path not in seen_unix,
+            "invalid_unix_listener",
+        )
         seen_unix.add(path)
         unix.append((path, _address(item["upstream"])))
     hosts = {}

@@ -249,6 +249,7 @@ class SystemdActivation(unittest.TestCase):
             "binary": str(self.binary),
             "bind": "127.0.0.1",
             "pid_file": "/run/loom-gateway/test.pid",
+            "unix_listeners": [{"path": "/srv/loom/ra.sock", "upstream": "ra:7331"}],
         }
         self.active = self.root / "nginx.conf"
         self.active.write_bytes(gateway.render([], self.config).encode())
