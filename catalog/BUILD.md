@@ -51,7 +51,7 @@ python catalog/build.py --root .. --repo loom-oi --publisher polaris-b \
 | loom-oi | `scripts/workspace` | Bundle `workspace`，构建参数 `workspace-bundle`。包含 workspace、filesystem、shell 和 skills，保留上游工作区授权与输入 |
 | loom-oi-apps | `apps/media-use`、`apps/model-use` | `media-use`、`model-use`，宿主安装随包的 requirements.txt 依赖。模型包内含媒体库模块 |
 | 3d-scene-use | `oiapp` | `scene-use`，连接配置的场景服务 |
-| loom-chat | `oiapp` | `loom-chat`，需要 Chat 服务 |
+| loom-chat | `oiapp` | `loom-chat`，宿主安装随包的 requirements.txt 依赖。独立适配器连接 Chat 服务和 PostgreSQL 补读库，站点用绝对路径 `database_url_file` 提供连接串。含 HTTP 服务和 Redis 事件总线的整包按[官方服务说明](../docs/official-services.md)生成 |
 | loom-devops-use | `app` | `loom-devops`，需要本地站点管理器 |
 | loom-memory | 根目录和 `memorylib` | `memory-use`，GitHub 来源为 memory-use。需要含 JSON 支持的 SQLite |
 | loom-one-evals | `app`、`one_evals`、`cases`、`scenarios` | 私有 `loom-one-evals`，提供评测队列前端及案例目录。独立执行器、待测 One 目录、任务目录和调用者白名单由站点配置 |

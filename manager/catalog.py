@@ -12,7 +12,7 @@ LOOM = (
     ("one", "Loom One", "spark", "运行 One 的个人空间、持续思考与协作。", "准备 One 发行包，连接 RA、OI、Chat、记忆和场景服务。"),
     ("devops", "Loom DevOps", "stack", "管理项目发布、服务状态和访问入口。", "使用独立的管理库与站点目录，避免覆盖当前管理台。"),
     ("oic", "OI Client", "server", "把主机上的应用与工作区接入 OIS。", "准备目标主机、OIS 地址和设备授权。"),
-    ("chat", "Loom Chat", "chat", "保存会话和群聊消息，向参与者实时投递。", "准备已接入 OIS 的 OIC、会话存储目录和 Chat 身份绑定。"),
+    ("chat", "Loom Chat", "chat", "保存会话和群聊消息，向参与者实时投递。", "准备已接入 OIS 的 OIC、Chat 专用 PostgreSQL 库、共享 Redis 事件流和 Chat 身份绑定。"),
     ("memory", "Memory Use", "database", "为 Agent 保存和检索经历、实体与关系。", "准备已核准的 OIC 应用包和记忆存储。"),
     ("scene", "3D Scene", "cube", "托管三维场景，支持多人访问和回看。", "准备场景服务端、存储目录和访问配置。"),
     ("magpie", "Magpie", "branch", "统一连接模型供应商，管理模型和调用路由。", "准备固定版本的网关镜像和模型供应商配置。"),
