@@ -4,6 +4,7 @@ import threading
 import time
 from contextlib import closing, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import psycopg
 
@@ -38,9 +39,41 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def do_GET(self):
+        if self.path == "/health":
+            return self.health()
         if self.path == "/":
             return self.send_result(200, render().encode("utf-8"), "text/html")
         self.send_result(404, {})
+
+    def health(self):
+        # Unauthenticated liveness for the host probe. Holding the port and
+        # rendering the shell prove less than a readable state store and a
+        # live executor thread, which are what the next operation needs.
+        worker = getattr(self.server, "worker", None)
+        worker_state = (
+            "alive" if worker.is_alive() else "stopped"
+        ) if worker else "none"
+        if not self.server.connections.acquire(blocking=False):
+            return self.send_result(503, dict(status="manager_busy"))
+        try:
+            with closing(self.server.reopen()) as db:
+                db.base_site()
+                pending = len(db.pending())
+        except psycopg.Error:
+            return self.send_result(503, dict(status="database_unavailable"))
+        except (OSError, ValueError, KeyError, Refusal):
+            return self.send_result(503, dict(status="state_unreadable"))
+        finally:
+            self.server.connections.release()
+        return self.send_result(
+            200 if worker_state != "stopped" else 503,
+            dict(
+                status="ok" if worker_state != "stopped" else "degraded",
+                release=self.server.release,
+                worker=worker_state,
+                pending=pending,
+            ),
+        )
 
     def do_POST(self):
         try:
@@ -97,6 +130,8 @@ class Handler(BaseHTTPRequestHandler):
 def server_at(db, port):
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     server.reopen = db.reopen
+    # The manager runs from <release>/manager; the release label is the parent.
+    server.release = Path.cwd().resolve().parent.name
     server.connections = threading.BoundedSemaphore(4)
     server.probes = threading.BoundedSemaphore(4)
     server.signal = threading.Event()
@@ -131,7 +166,8 @@ def serve(db, port):
                 server.signal.wait(3)
                 server.signal.clear()
 
-    threading.Thread(target=background, daemon=True).start()
+    server.worker = threading.Thread(target=background, daemon=True, name="executor")
+    server.worker.start()
     print("DevOps listening on 127.0.0.1", server.server_port, flush=True)
 
     def public_probes():
