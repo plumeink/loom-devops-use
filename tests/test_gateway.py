@@ -249,13 +249,22 @@ class Activation(unittest.TestCase):
                 self.active.write_bytes(gateway.render([], self.config).encode())
         self.assertEqual(gateway.current_hash(self.config), self.initial)
 
-    def test_pre_drain_timeout_aborts_change(self):
+    def test_pre_activation_timeout_aborts_change(self):
         self.config["drain_timeout"] = 10
-        with patch.object(gateway, "_wait_generation", side_effect=Refusal("drain_timeout")):
+        with patch.object(gateway, "_wait_new_generation", side_effect=Refusal("drain_timeout")):
             with self.assertRaisesRegex(Refusal, "drain_timeout"):
                 gateway.apply([route()], self.config)
         self.assertEqual(self.signals, 2)
         self.assertEqual(gateway.current_hash(self.config), self.initial)
+
+    def test_config_activation_does_not_wait_for_old_generation_to_exit(self):
+        self.config["drain_timeout"] = 10
+        with patch.object(gateway, "_wait_generation", side_effect=AssertionError):
+            with patch.object(gateway, "_wait_new_generation") as wait_new:
+                gateway.apply([route()], self.config, self.initial)
+        wait_new.assert_called_once()
+        self.assertEqual(self.signals, 1)
+        self.assertNotEqual(gateway.current_hash(self.config), self.initial)
 
 
 class SystemdActivation(unittest.TestCase):

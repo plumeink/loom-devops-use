@@ -693,7 +693,7 @@ def _switch(root, config, data, expected_hash, timeout=None):
         try:
             reload_gateway()
             if workers:
-                _wait_generation(config, workers, timeout)
+                _wait_new_generation(config, workers, timeout)
         except Refusal:
             # Rolling back the file alone would leave the live config uncertain.
             try:
@@ -740,6 +740,15 @@ def _wait_generation(config, old, timeout):
     while True:
         current = _workers(config)
         if current and not current.intersection(old):
+            return
+        require(time.monotonic() < deadline, "drain_timeout")
+        time.sleep(0.2)
+
+
+def _wait_new_generation(config, old, timeout):
+    deadline = time.monotonic() + timeout
+    while True:
+        if _workers(config).intersection(old):
             return
         require(time.monotonic() < deadline, "drain_timeout")
         time.sleep(0.2)
