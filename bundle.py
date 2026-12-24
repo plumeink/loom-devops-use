@@ -227,6 +227,112 @@ def import_bundle(db, folder, expect, project, adopt, maintenance=None):
     return receipt
 
 
+def rehome_bundle(db, folder, expect, project, environment, selector):
+    """Move one adopted Compose deployment without touching its containers."""
+    root = folder.resolve(strict=True)
+    rollfile = inside(root, "rollout.json")
+    require(sha(rollfile) == expect, "bundle_digest_mismatch")
+    roll = loads(rollfile.read_text(encoding="utf8"))
+    require(roll["project"] == label(project), "project_mismatch")
+    for name, value in roll["files"].items():
+        require(sha(inside(root, name)) == value, "changed_artifact")
+    sequence = [s["service"] for s in roll["steps"]]
+    spec = loads((root / "compose.yaml").read_text(encoding="utf8"))
+    require(
+        spec.get("name") == project
+        and sequence
+        and set(sequence) <= spec["services"].keys(),
+        "invalid_sequence",
+    )
+    environment = label(environment)
+    selector = label(selector)
+    require(not db.pending(), "pending_operations")
+    site = db.site()
+    require(environment in site["environments"], "environment_missing")
+    target = site["environments"][environment]
+    require(selector not in target.get("slots", {}), "slot_unavailable")
+    matches = [
+        item
+        for item in db.all("deployment").values()
+        if item["project"] == project and item["state"] == "running"
+    ]
+    require(len(matches) == 1, "not_active")
+    old = matches[0]
+    require(
+        old["environment"] != environment or old["name"] != selector,
+        "no_change",
+    )
+    old_env = site["environments"][old["environment"]]
+    moved = old_env["slots"][old["name"]]
+    require(
+        moved.get("adopt_only") is True
+        and moved.get("compose") == project
+        and moved.get("services") == sequence,
+        "not_adopted",
+    )
+    prior = db.get("release", old["release_id"])
+    compose = prior["spec"].get("compose")
+    require(
+        compose
+        and compose["project"] == project
+        and compose["state"] == roll["state"]
+        and [step["service"] for step in compose["steps"]] == sequence,
+        "wrong_baseline",
+    )
+    source = site["sources"][project]
+    require(
+        source["format"] == "compose" and source["project"] == project,
+        "invalid_binding",
+    )
+    old_ref = old["deployment"]
+    old_env["slots"].pop(old["name"])
+    if not old_env["slots"] and set(old_env) == {"slots"}:
+        del site["environments"][old["environment"]]
+    target.setdefault("slots", {})[selector] = moved
+    ref = "dep-" + digest([environment, selector])[:24]
+    dep = dict(
+        old,
+        deployment=ref,
+        environment=environment,
+        name=selector,
+        revision=old["revision"] + 1,
+        observed_at=now(),
+    )
+    op = new("op")
+    db.put(
+        "operation",
+        op,
+        dict(
+            operation_id=op,
+            actor="@local",
+            action="adopt",
+            status="succeeded",
+            deployment=ref,
+            environment=environment,
+            project=project,
+            release_id=old["release_id"],
+            steps=[dict(step="relocated_adoption", previous=old_ref)],
+            created=now(),
+            finished=now(),
+        ),
+    )
+    db.put("deployment", ref, dep)
+    db.db.execute(
+        "DELETE FROM loom_devops.documents WHERE site_id=%s AND kind='deployment' AND id=%s",
+        (db.site_id, old_ref),
+    )
+    tmp = db.path / new("config")
+    tmp.write_text(compact(site), encoding="utf8")
+    tmp.replace(db.path / "site.json")
+    return dict(
+        deployment=ref,
+        project=project,
+        revision=expect,
+        relocated=True,
+        previous=old_ref,
+    )
+
+
 if __name__ == "__main__":
     if os.name != "nt":
         os.umask(0o077)
@@ -235,6 +341,13 @@ if __name__ == "__main__":
     parser.add_argument("--bundle", type=Path, required=True)
     parser.add_argument("--expect", required=True)
     parser.add_argument("--project", required=True)
+    parser.add_argument("--environment")
+    parser.add_argument("--name", default="application")
+    parser.add_argument(
+        "--rehome",
+        action="store_true",
+        help="Relocate an adopted Compose deployment without touching containers",
+    )
     parser.add_argument(
         "--adopt",
         action="store_true",
@@ -246,9 +359,20 @@ if __name__ == "__main__":
 
     try:
         with closing(Store(params.state)) as store, store.leader(), store.atomic():
-            result = import_bundle(
-                store, params.bundle, params.expect, params.project, params.adopt
-            )
+            if params.rehome:
+                require(params.environment, "environment_required")
+                result = rehome_bundle(
+                    store,
+                    params.bundle,
+                    params.expect,
+                    params.project,
+                    params.environment,
+                    params.name,
+                )
+            else:
+                result = import_bundle(
+                    store, params.bundle, params.expect, params.project, params.adopt
+                )
         print(compact(result))
     except psycopg.Error:
         raise SystemExit("database_unavailable") from None

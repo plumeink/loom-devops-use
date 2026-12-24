@@ -159,6 +159,16 @@ function formatTime(v){
 }
 function targetOf(row){return {[row.kind]:row[row.kind]}}
 function nameOf(row){return row.name||row[row.kind]||row.deployment||'—'}
+function serviceList(rows){
+  if(page!=='deployment')return rows;
+  return rows.flatMap(r=>{
+    const names=Array.isArray(r.services)?r.services:[];
+    if(!names.length)return [r];
+    const group=r.project||nameOf(r);
+    return [{...r,name:group,service_group:group},
+      ...names.map(name=>({...r,name,service:name,service_group:group}))];
+  });
+}
 function raw(d){return node('pre','',JSON.stringify(d,null,2))}
 function badge(label,tone=''){return node('span','badge '+tone,node('b','dot'),label)}
 function mark(row){
@@ -576,7 +586,7 @@ function tasks(){
 function heading(){
   $('envName').textContent=env||'全部资源';
   $('crumbTitle').textContent=$('title').textContent=pages[page];
-  const deps=usable(),issues=deps.filter(warn);
+  const deps=serviceList(usable()),issues=deps.filter(warn);
   $('depCount').textContent=deps.length;
   const captions={
     deployment:[env,deps.filter(i=>i.state==='running').length+' 个服务运行中',new Set(deps.flatMap(i=>i.domains||[])).size+' 个域名'].filter(Boolean).join('   ·   '),
@@ -721,8 +731,10 @@ function catalogRow(r){
       github&&buildKind(github.kind),usable().filter(x=>x.project===r.project).length+' 个服务'];
     action=github?'查看项目':'查看版本';
   }else if(r.kind==='environment'){
+    const services=catalog.filter(d=>d.kind==='deployment'&&d.environment===r.environment&&d.state!=='removed')
+      .reduce((n,d)=>n+(d.services?.length?d.services.length+1:1),0);
     labels=[r.environment===env&&'当前环境',pool?.purpose,
-      pool?(pool.base?'基础环境':'来自 '+pool.host):catalog.filter(d=>d.kind==='deployment'&&d.environment===r.environment&&d.state!=='removed').length+' 个服务'];
+      pool?(pool.base?'基础环境':'来自 '+pool.host):services+' 个服务'];
     action='查看资源';
   }else labels=[r.environment,r.domains?.join(' · ')];
   const entry=button(node('span','grow',node('b','',nameOf(r)),node('small','',labels.filter(Boolean).join(' · '))),()=>openResource(r),'resource');
@@ -740,7 +752,7 @@ function catalogRow(r){
 }
 function renderList(){
   const v=revision,f=$('filterLabel').hidden?'':$('filter').value;
-  let rows=resources.filter(r=>!f||(f==='attention'?warn(r):r.state===f));
+  let rows=serviceList(resources.filter(r=>!f||(f==='attention'?warn(r):r.state===f)));
   $('count').textContent=rows.length;
   $('list').replaceChildren();
   if(page==='network')renderGraph();

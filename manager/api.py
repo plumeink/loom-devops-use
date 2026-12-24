@@ -224,6 +224,10 @@ def discover(db, site, grant, args):
                 or q in str(item).casefold()
                 or any(ingress.matches(h, q.rstrip(".")) for h in hosts)
             ):
+                if kind == "deployment":
+                    services = compose_services(db, data)
+                    if services:
+                        item["services"] = services
                 rows.append(dict(item, kind=kind))
     result = page(rows, grant.actor, args)
     if (
@@ -367,6 +371,9 @@ def query(db, site, grant, action, args):
             }
         )
     if kind == "deployment":
+        services = compose_services(db, answer)
+        if services:
+            answer["services"] = services
         if answer.get("ingress"):
             answer["routes"] = routing.paths(site, answer)
         answer.pop("versions", None)
@@ -383,6 +390,13 @@ def query(db, site, grant, action, args):
         oid for oid, v in db.pending().items() if v.get(kind) == key and grant.sees(v)
     ]
     return answer
+
+
+def compose_services(db, deployment):
+    release = db.get("release", deployment.get("release_id"), False)
+    if not release or "compose" not in release.get("spec", {}):
+        return []
+    return [step["service"] for step in release["spec"]["compose"]["steps"]]
 
 
 def call(db, actor, action, args, request=None):
