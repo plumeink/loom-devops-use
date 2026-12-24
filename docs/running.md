@@ -134,7 +134,7 @@ python3 -B devops.py --state /srv/ops/state provenance <project> records.json --
 
 `records.json` 以单元名为键，每项含 `digest`、`repository`（GitHub HTTPS 仓库 URL）、可选 `commit`（40 位提交）、`version`、`source_path`、`package_sha256`（OIC 自身包摘要，用于与运行实例交叉核对）与 `note`（部署补丁、平台内置制品等必要说明）。命令要求无 pending 操作，且每个 `digest` 必须属于该项目当前运行中的 release；`--verify-github` 还会通过公开 GitHub API 核对提交号，任何不一致都拒绝写入。同一摘要只能登记一次相同内容，重新登记不同内容会报 `provenance_conflict`。
 
-OIApp 单元另带 `host`/`channel`，用于区分同一包名在不同 OIC 上的实例；Bundle 标 `kind=bundle` 并附 `members`，不当作单个 OIApp。清单缺少版本时留空，绝不把摘要填进 `version`。
+OIApp 单元另带 `host`/`channel`，用于区分同一包名在不同 OIC 上的实例；Bundle 标 `kind=bundle` 并附 `members`，不当作单个 OIApp。清单缺少版本时留空，绝不把摘要填进 `version`。详情页按当前服务过滤 `unit_versions`；同一仓库内的多个 OIApp 仍各有一条独立记录，不要在单服务详情里混合展示其他单元。
 
 状态含义：`verified` 为仓库与提交均已绑定该摘要；`partial` 为只有仓库（例如仅由镜像标签证明来源的第三方镜像），界面显示“无源码提交”；`unverified` 为尚未登记，界面显示“未溯源”。无法核实的归属不要猜测，先补齐仓库迭代记录再登记。
 

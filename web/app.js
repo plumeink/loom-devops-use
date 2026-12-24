@@ -1030,8 +1030,10 @@ function summary(d){
       node('p','lead','项目 '+d.project+' 在 '+d.environment+' 环境中的服务，部署版本为 '+(d.version||'未知')+'。'+
         (d.unit_versions?'各服务自己的提交、包版本与制品摘要见下方；部署版本不是子服务版本。':'')),buttons);
     if(d.unit_versions){
+      const selectedUnit=resource.service&&d.unit_versions[resource.service];
+      const entries=selectedUnit?[[resource.service,selectedUnit]]:Object.entries(d.unit_versions);
       const rows={},repos={};
-      for(const [name,item] of Object.entries(d.unit_versions)){
+      for(const [name,item] of entries){
         const digest=(item.digest||'').replace(/^sha256:/,'');
         const parts=[item.commit?item.commit.slice(0,8):item.provenance_status==='partial'?'无源码提交':'未溯源'];
         if(item.version&&item.version!==item.digest)parts.push(item.version);
@@ -1042,7 +1044,7 @@ function summary(d){
         if(item.repository)repos[name]=link(item.repository+(item.commit?'/commit/'+item.commit:''),
           repoName(item.repository)+(item.commit?'@'+item.commit.slice(0,8):''));
       }
-      root.append(valueBox('服务版本与溯源',pairs(rows)));
+      root.append(valueBox(selectedUnit?'本服务版本与溯源':'服务版本与溯源',pairs(rows)));
       if(Object.keys(repos).length)root.append(valueBox('GitHub 仓库',pairs(repos)));
     }
     if(d.maintenance_error)root.append(node('p','danger','自动维护遇到问题，请检查操作记录。'));

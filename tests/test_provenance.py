@@ -123,6 +123,18 @@ class Annotate(unittest.TestCase):
             annotate(self.db, PROJECT, {"app": self.records()["app"]})
         self.assertNotIn(APP, self.db.base_site()["sources"]["site-source"]["provenance"])
 
+    def test_upgrades_partial_to_verified_with_the_same_artifact_identity(self):
+        partial = dict(digest=OIS, repository="https://github.com/wyw-ai/loom-remote-agent",
+                       version="606d175", source_path="/srv/ops/source", note="image only")
+        annotate(self.db, PROJECT, {"ois": partial})
+        verified = dict(partial,
+                        commit="c" * 40,
+                        note="binary self-report matches release tag")
+        annotate(self.db, PROJECT, {"ois": verified})
+        bound = self.db.base_site()["sources"]["site-source"]["provenance"][OIS]
+        self.assertEqual(bound["commit"], "c" * 40)
+        self.assertEqual(bound["version"], "606d175")
+
     def test_github_verification_fails_closed_on_mismatch(self):
         response = mock.MagicMock(status=200)
         response.read.return_value = json.dumps(dict(sha="f" * 40)).encode()

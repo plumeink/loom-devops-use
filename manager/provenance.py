@@ -151,10 +151,14 @@ def annotate(db, project, records, *, verify=False):
             verify_github(item)
         identity = dict(item, unit=unit, release_id=known[item["digest"]])
         prior = bound.get(item["digest"])
-        require(
-            prior is None or all(prior.get(k) == v for k, v in identity.items()),
-            "provenance_conflict",
-        )
+        if prior is not None:
+            same_unit = prior.get("unit") == unit and prior.get("release_id") == identity["release_id"]
+            stable_fields = ("digest", "repository", "version", "source_path", "package_sha256")
+            same_base = same_unit and all(prior.get(k) == item.get(k) for k in stable_fields)
+            commit_upgrade = same_base and bool(item.get("commit")) and (
+                prior.get("commit") is None or prior.get("commit") == item["commit"]
+            )
+            require(commit_upgrade, "provenance_conflict")
         record = dict(identity, recorded_at=now())
         bound[item["digest"]] = record
         annotated.append(record)
