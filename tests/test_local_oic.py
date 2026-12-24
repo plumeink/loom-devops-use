@@ -31,6 +31,7 @@ class LocalOIC(unittest.TestCase):
         self.status_identity = "service"
         self.lost = ""
         self.failed_run = False
+        self.service_changes = False
         cli = patch.object(local_oic.subprocess, "run", side_effect=self.command)
         self.cli = cli.start()
         self.addCleanup(cli.stop)
@@ -85,12 +86,13 @@ class LocalOIC(unittest.TestCase):
             out = dict(host="lab", channel="lab", bundle="", sha256=sha,
                        packages=[pkg], instances=[], installed=False)
             if args[1:] == ["--dry-run"]:
-                if self.row:
-                    out["instances"] = [self.row]
+                pass
             else:
                 self.assertEqual(args[1:], ["--sha256", sha])
                 self.assertFalse(self.row and self.row["autostart"])
                 self.view, out["installed"] = pkg, True
+                if self.service_changes:
+                    self.view["service"] = dict(name="registry", actions=["two"], auto_publish=False)
                 self.effects.append(cmd)
         elif cmd == "uninstall":
             self.assertIsNone(self.row)
@@ -104,7 +106,8 @@ class LocalOIC(unittest.TestCase):
             if cmd == "run":
                 self.assertEqual(args, ["registry", "--name", "reader", "--input", "-"])
                 self.assertEqual(loads(input), self.conf["config"])
-                self.row = dict(package="registry", instance_id="reader", owner="local")
+                self.row = dict(package="registry", instance_id="reader", owner="local",
+                                service=self.view.get("service"))
             else:
                 self.assertEqual(cmd, "app")
                 cmd, name = args
@@ -226,6 +229,17 @@ class LocalOIC(unittest.TestCase):
             self.action("apply", version)
             self.assertTrue(self.row["ready"])
             self.assertEqual(self.effects.count(cmd), 1)
+
+    def test_upgrade_refreshes_a_changed_service_surface(self):
+        self.action()
+        old_service = dict(name="registry", actions=["one"], auto_publish=False)
+        self.row["service"] = old_service
+        self.view["service"] = old_service
+        self.service_changes = True
+        self.action("apply", self.release("2"))
+        self.assertEqual(self.effects[-4:], ["stop", "upgrade", "remove", "run"])
+        self.assertNotEqual(self.row["service"], old_service)
+        self.assertTrue(self.row["ready"] and self.row["registered"])
 
     def test_failed_initial_worker_cleans_just_its_instance_and_allows_retry(self):
         self.conf["config"]["state_dir"] = "relative"

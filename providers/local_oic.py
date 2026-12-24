@@ -226,6 +226,9 @@ def _reconcile(conf, intent, package, digest):
                 _save(path, record)
         require(not remaining, "remove_unverified")
 
+    def package_service():
+        return call("inspect", package).get("service")
+
     def change(*args, running, **kwargs):
         # OIC persists autostart and its new revision before launching the
         # worker. A failed launch can therefore leave a recoverable instance.
@@ -295,7 +298,7 @@ def _reconcile(conf, intent, package, digest):
                 and not plan["bundle"] and len(plan["packages"]) == 1
                 and plan["packages"][0]["name"] == package and plan["packages"][0]["sha256"] == sha
                 and plan["packages"][0]["source"] == str(source)
-                and [i["revision"] for i in plan["instances"]] == ([row["revision"]] if row else []),
+                and not plan["instances"],
                 "unexpected_plan")
         require(snapshot(source.parent) == digest, "source_changed")
         if row and row["autostart"]:
@@ -305,8 +308,16 @@ def _reconcile(conf, intent, package, digest):
         _save(path, record)
         result = call(*args, "--sha256", sha)
         require(result["installed"] and result["sha256"] == sha, "install_unverified")
-        old, row = inspect()
+        old, row = inspect(transition=True)
         require(old == digest, "install_unverified")
+        if row:
+            require(not row["autostart"] and not (row["ready"] or row["registered"]),
+                    "stop_unverified")
+            record["revision"] = row["revision"]
+            _save(path, record)
+            if row.get("service") != package_service():
+                remove_instance()
+                row = None
         _save(path, record)
 
     if intent in ("stop", "restart", "undeploy"):
