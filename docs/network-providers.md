@@ -72,6 +72,7 @@
 
 1. 按[管理器安装说明](running.md)初始化独立站点，维护 `site.json`。将前一节的网络配置与下面的环境片段合并。模板示例用独立 Docker 网络 `polaris-b-devops`。管理员预先创建该网络，确保数据库和管理端口不会暴露给业务项目。
 2. 在管理器目录执行 `python -B devops.py --state "$STATE" init-gateway`。只生成拒绝未知入口的初始 Nginx 配置，不覆盖在用文件。用经核验的 Nginx 1.28 或更新版本容器，命名为 `gateway.container`，加入相同业务网络。把整个 `gateway.directory` 只读挂载到 `/etc/loom-gateway`，以 `nginx -c /etc/loom-gateway/nginx.conf -g 'daemon off;'` 运行。网关校验实际容器、挂载和配置摘要，先检测语法，再平滑切换。不挂载 Docker socket。
+   不用容器时，把 `gateway.kind` 设为 `systemd`，并给出 `gateway.unit`、`gateway.binary` 和 `/run/` 下的 `gateway.pid_file`。用同一个 Nginx 版本创建专用 systemd service，`ExecStart` 固定为 `nginx -c <gateway.directory>/nginx.conf`，`ExecReload` 先走同一配置的 reload。执行器校验 unit 活性、主进程命令行、配置路径和 worker 代次，然后 `systemctl reload`。站点不得把系统默认 nginx.service 或别的业务 unit 复用为 DevOps 网关。
 3. 公网节点可先离线。已具备 HTTPS 的公网网关按主机名将请求转发到 FRPS 仅回环监听的业务回源端口，保留 Host。若用 Caddy 按需签证，在本地网关指定 `ask_host` 为保留的专用主机名。公网侧只给本机证书服务提供反代，将其请求保留查询串转发到隧道的 `/authorize` 并设置该 Host。外部流量禁止使用此 Host，只准入本站域名，校验 Host 与 SNI 一致。只批准已登记的精确域名。泛域名证书应由独立的证书服务管理。
 4. 站点授权给调用者的环境、项目、部署之外，还要允许 `set_ingress` 并指定 `domains`、`endpoints` 和 `edges`。创建或扩大入口同时需要发布与入口授权。业务项目只声明逻辑端点，不能通过参数指定上游 IP、主机目录、凭据或 Docker 选项。
 

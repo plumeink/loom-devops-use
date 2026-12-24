@@ -235,6 +235,73 @@ class Activation(unittest.TestCase):
         self.assertEqual(gateway.current_hash(self.config), self.initial)
 
 
+class SystemdActivation(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.binary = self.root / "nginx"
+        self.binary.write_bytes(b"")
+        self.config = {
+            "kind": "systemd",
+            "directory": str(self.root),
+            "unit": "loom-gateway.service",
+            "binary": str(self.binary),
+            "bind": "127.0.0.1",
+            "pid_file": "/run/loom-gateway/test.pid",
+        }
+        self.active = self.root / "nginx.conf"
+        self.active.write_bytes(gateway.render([], self.config).encode())
+        self.initial = gateway.current_hash(self.config)
+        self.generation = 0
+        self.signals = 0
+        self.fail = ""
+        stub = patch.object(gateway, "command", self.command)
+        stub.start()
+        self.addCleanup(stub.stop)
+
+    def command(self, argv, timeout):
+        if argv[:2] == ["systemctl", "show"]:
+            return "\n".join([
+                "ActiveState=active",
+                "SubState=running",
+                f"MainPID={1000 + self.generation}",
+                f"ExecStart={{ path={self.binary} ; argv[]={self.binary} -c {self.active} ; }}",
+                f"PIDFile={self.config['pid_file']}",
+            ])
+        if argv[0] == str(self.binary):
+            self.assertEqual(argv[1:4], ["-t", "-q", "-c"])
+            self.assertTrue(Path(argv[4]).is_file())
+            if self.fail == "test":
+                raise Refusal("provider_failed")
+            return ""
+        if argv[:2] == ["systemctl", "reload"]:
+            self.signals += 1
+            self.generation += 1
+            if self.signals == 1 and self.fail == "reload":
+                raise Refusal("provider_failed")
+            return ""
+        self.assertEqual(argv[:4], ["ps", "-o", "pid=", "--ppid", str(1000 + self.generation)])
+        return str(2000 + self.generation)
+
+    def test_activation_and_rollback(self):
+        result = gateway.apply([route()], self.config, self.initial)
+        current = gateway.current_hash(self.config)
+        self.assertEqual(current, result["digest"])
+        self.assertEqual(self.signals, 1)
+        gateway.rollback(self.config, self.initial, current)
+        self.assertEqual(gateway.current_hash(self.config), self.initial)
+        self.assertEqual(self.signals, 2)
+
+    def test_failed_validation_or_signal_restores_previous(self):
+        for mode in ("test", "reload"):
+            self.fail = mode
+            with self.assertRaisesRegex(Refusal, "provider_failed"):
+                gateway.apply([route()], self.config, self.initial)
+            self.assertEqual(gateway.current_hash(self.config), self.initial)
+        self.assertEqual(self.signals, 2)
+
+
 @unittest.skipUnless(os.getenv("LOOM_TEST_NGINX"), "requires local Nginx")
 class Wire(unittest.TestCase):
     """Real Nginx on loopback, no outside traffic or Docker access."""

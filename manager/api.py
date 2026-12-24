@@ -394,7 +394,7 @@ def query(db, site, grant, action, args):
 
 def compose_services(db, deployment):
     release = db.get("release", deployment.get("release_id"), False)
-    if not release or "compose" not in release.get("spec", {}):
+    if not isinstance(release, dict) or not isinstance(release.get("spec"), dict):
         return []
     return [step["service"] for step in release["spec"]["compose"]["steps"]]
 

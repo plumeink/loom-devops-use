@@ -13,7 +13,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from providers.runtime import docker
+from providers.runtime import command, docker
 from sdk.contract import Refusal, digest, loads, require
 
 
@@ -368,7 +368,18 @@ def _issuer(hosts, config, pools, listener):
 def render(routes, config):
     """Generate the complete site, including explicit deny-by-default rules."""
     port = config.get("listen", 8080)
+    pid_file = config.get("pid_file", "/tmp/loom-gateway.pid")
+    kind = config.get("kind", "docker")
     require(type(port) is int and 0 < port <= 65535, "invalid_listener")
+    _path(pid_file)
+    require(kind in ("docker", "systemd"), "invalid_gateway_kind")
+    if kind == "systemd":
+        require(
+            "container" not in config
+            and re.fullmatch(r"[A-Za-z0-9@._-]+\.service", config.get("unit", ""))
+            and pid_file.startswith("/run/"),
+            "invalid_gateway_service",
+        )
     require(config.get("balance", "round_robin") in ("round_robin", "least_conn"), "invalid_balance")
     tls = config.get("tls")
     require("tls" not in config or isinstance(tls, dict) and tls, "certificate_missing")
@@ -397,7 +408,7 @@ def render(routes, config):
         servers.extend(_issuer(hosts, config, pools, listener))
     default_tls = "ssl_reject_handshake on; " if tls else ""
     prefix = HEADER + r"""worker_processes 1;
-pid /tmp/loom-gateway.pid;
+pid """ + pid_file + r""";
 error_log stderr warn;
 events { worker_connections 2048; }
 http {
@@ -466,6 +477,8 @@ def current_hash(config):
 
 
 def _target(config, root):
+    if config.get("kind") == "systemd":
+        return _systemd_target(config, root)
     # Pin the actual container ID for both validation and reload. A reused
     # container name must never make us reload an unrelated gateway.
     name = config["container"]
@@ -489,6 +502,44 @@ def _target(config, root):
         "gateway_mount_changed",
     )
     return cid, mount
+
+
+def _systemd_target(config, root):
+    unit = config.get("unit", "")
+    binary = config.get("binary", "/usr/sbin/nginx")
+    require(
+        re.fullmatch(r"[A-Za-z0-9@._-]+\.service", unit)
+        and isinstance(binary, str)
+        and not any(c.isspace() for c in binary),
+        "invalid_gateway_service",
+    )
+    executable = Path(binary)
+    require(
+        executable.is_absolute() and executable.is_file() and not executable.is_symlink()
+        and os.access(executable, os.X_OK),
+        "invalid_gateway_service",
+    )
+    active = root / "nginx.conf"
+    rows = {}
+    for line in command(
+        ["systemctl", "show", unit,
+         "--property=ActiveState,SubState,MainPID,ExecStart,PIDFile"],
+        timeout=10,
+    ).splitlines():
+        key, _, value = line.partition("=")
+        rows[key] = value
+    pid = rows.get("MainPID", "")
+    require(
+        rows.get("ActiveState") == "active"
+        and rows.get("SubState") == "running"
+        and pid.isdigit()
+        and int(pid) > 0
+        and rows.get("PIDFile") == config.get("pid_file")
+        and binary in rows.get("ExecStart", "")
+        and str(active) in rows.get("ExecStart", ""),
+        "gateway_identity_changed",
+    )
+    return int(pid)
 
 
 def _write(root, data):
@@ -539,20 +590,38 @@ def _switch(root, config, data, expected_hash, timeout=None):
     if not result["changed"]:
         return result
 
-    cid, mount = _target(config, root)
+    host = config.get("kind") == "systemd"
+    target = _target(config, root)
     workers = None
     if timeout is not None:
         require(type(timeout) is int and 0 < timeout <= 300, "invalid_drain_timeout")
-        workers = _workers(cid)
+        workers = _workers(config)
         require(workers, "gateway_offline")
     restore = root / ("previous-" + old_hash)
     candidate = _write(root, data)
 
     def reload_gateway():
-        docker("exec", cid, "nginx", "-c", mount + "/nginx.conf", "-s", "reload", timeout=10)
+        if host:
+            _systemd_target(config, root)
+            command(["systemctl", "reload", config["unit"]], timeout=10)
+        else:
+            cid, mount = target
+            docker(
+                "exec", cid, "nginx", "-c", mount + "/nginx.conf", "-s", "reload",
+                timeout=10,
+            )
 
     try:
-        docker("exec", cid, "nginx", "-t", "-q", "-c", mount + "/" + candidate.name, timeout=15)
+        if host:
+            command(
+                [config["binary"], "-t", "-q", "-c", str(candidate)], timeout=15
+            )
+        else:
+            cid, mount = target
+            docker(
+                "exec", cid, "nginx", "-t", "-q", "-c", mount + "/" + candidate.name,
+                timeout=15,
+            )
         require(current_hash(config) == old_hash and _hash(_managed(candidate)) == new_hash,
                 "gateway_drift")
         _write(root, old).replace(restore)
@@ -561,7 +630,7 @@ def _switch(root, config, data, expected_hash, timeout=None):
         try:
             reload_gateway()
             if workers:
-                _wait_generation(cid, workers, timeout)
+                _wait_generation(config, workers, timeout)
         except Refusal:
             # Rolling back the file alone would leave the live config uncertain.
             try:
@@ -590,16 +659,23 @@ def rollback(config, previous, expected_hash):
     return _activate(config, data, expected_hash)
 
 
-def _workers(cid):
+def _workers(config):
     # Wait for the previous generation to finish all long-lived requests.
+    if config.get("kind") == "systemd":
+        master = _systemd_target(config, _directory(config))
+        rows = command(["ps", "-o", "pid=", "--ppid", str(master)], timeout=10)
+        return {
+            int(pid) for pid in rows.split() if pid.isdigit()
+        }
+    cid, _ = _target(config, _directory(config))
     rows = docker("top", cid, "-eo", "pid,args", timeout=10)
     return set(re.findall(r"(?m)^\s*(\d+)\s+nginx: worker process\b", rows))
 
 
-def _wait_generation(cid, old, timeout):
+def _wait_generation(config, old, timeout):
     deadline = time.monotonic() + timeout
     while True:
-        current = _workers(cid)
+        current = _workers(config)
         if current and not current.intersection(old):
             return
         require(time.monotonic() < deadline, "drain_timeout")
@@ -624,18 +700,17 @@ def drain(config, address):
             yield
             require(current_hash(config) == before, "gateway_drift")
             return
-        cid, _ = _target(config, root)
-        old = _workers(cid)
+        old = _workers(config)
         require(old, "gateway_offline")
         result = _switch(root, config, drained, before)
         try:
-            _wait_generation(cid, old, timeout)
+            _wait_generation(config, old, timeout)
             yield
         finally:
             try:
-                workers = _workers(cid)
+                workers = _workers(config)
                 _switch(root, config, original, result["digest"])
                 require(current_hash(config) == before, "gateway_drift")
-                _wait_generation(cid, workers, timeout)
+                _wait_generation(config, workers, timeout)
             except (Refusal, OSError):
                 raise Refusal("outcome_unknown") from None
