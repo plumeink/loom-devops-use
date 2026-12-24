@@ -122,6 +122,22 @@ Bundle 升级先核对 dry-run 的成员包和全部待停实例。站点必须�
 3. 安装时绑定预检返回的计划并核对实例。升级先预览，独占包和对应实例才可切换。完成后重新读取版本、就绪、登记与发布状态。旧版和新版记录需同时保留，撤销上版授权后无法再回滚到它。
 4. 独立消费者取得业务授权并刷新服务目录后再调用，管理授权与业务授权分开。One 沙箱生成的项目仍需上述交接。示例见 [OIS 与 OIC 实测](../tests/oi_release.py)。
 
+## 登记服务来源
+
+`discover` 与 `status` 为 Compose 子服务和 OIApp 单元返回 `unit_versions`，每项带 `kind`（`compose` / `oiapp` / `bundle`）、不可变 `digest`、清单里的包 `version`，以及 `repository`、`commit` 和 `provenance_status`。部署自身的 `version` 是发布快照，不是子服务版本；子服务行绝不回退到它。
+
+仓库与提交来自站点登记，并按不可变制品摘要绑定：Compose 用镜像 ID（`sha256:…`），OIApp 用 ZIP SHA-256。用 `devops.py` 登记：
+
+```sh
+python3 -B devops.py --state /srv/ops/state provenance <project> records.json --verify-github
+```
+
+`records.json` 以单元名为键，每项含 `digest`、`repository`（GitHub HTTPS 仓库 URL）、可选 `commit`（40 位提交）、`version`、`source_path`、`package_sha256`（OIC 自身包摘要，用于与运行实例交叉核对）与 `note`（部署补丁、平台内置制品等必要说明）。命令要求无 pending 操作，且每个 `digest` 必须属于该项目当前运行中的 release；`--verify-github` 还会通过公开 GitHub API 核对提交号，任何不一致都拒绝写入。同一摘要只能登记一次相同内容，重新登记不同内容会报 `provenance_conflict`。
+
+OIApp 单元另带 `host`/`channel`，用于区分同一包名在不同 OIC 上的实例；Bundle 标 `kind=bundle` 并附 `members`，不当作单个 OIApp。清单缺少版本时留空，绝不把摘要填进 `version`。
+
+状态含义：`verified` 为仓库与提交均已绑定该摘要；`partial` 为只有仓库（例如仅由镜像标签证明来源的第三方镜像），界面显示“无源码提交”；`unverified` 为尚未登记，界面显示“未溯源”。无法核实的归属不要猜测，先补齐仓库迭代记录再登记。
+
 ## 组合、维护与限制
 
 - 已接管的 Compose 组合需要调整环境或服务名时，使用同一 bundle 的

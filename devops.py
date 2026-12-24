@@ -32,6 +32,7 @@ def main():
             "drain",
             "recover",
             "approve",
+            "provenance",
             "iteration",
             "supervise",
             "artifacts",
@@ -40,6 +41,7 @@ def main():
     parser.add_argument("args", nargs="*")
     parser.add_argument("--port", type=int, default=8850)
     parser.add_argument("--wait", action="store_true")
+    parser.add_argument("--verify-github", action="store_true")
     o = parser.parse_args()
     if o.command == "pin":
         print(snapshot(Path(o.args[0]).resolve()))
@@ -155,6 +157,19 @@ def run(db, o):
             )
             plan["owner_approved"] = True
             db.put("plan", plan["plan_ref"], plan)
+        return
+    if o.command == "provenance":
+        from manager.provenance import annotate
+
+        require(len(o.args) == 2, "usage: provenance <project> <records.json|->")
+        records = loads(
+            sys.stdin.read()
+            if o.args[1] == "-"
+            else Path(o.args[1]).read_text(encoding="utf8")
+        )
+        with db.leader(), db.atomic():
+            result = annotate(db, o.args[0], records, verify=o.verify_github)
+        print(compact(result))
         return
     args = loads(
         o.args[1] if len(o.args) > 1 and o.args[1] != "-" else sys.stdin.read()

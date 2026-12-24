@@ -36,6 +36,8 @@ Agent 默认只看有权使用的目标、动作和简短摘要。工具说明�
 
 网络查询沿用三类 `target`。`discover` 可按域名查部署，`status` 展示可用端点、域名范围、线路、入口修订及实际健康。`diagnose` 定位故障层，`history(kind=operation)` 追溯入口差异，`get_operation` 给出验收过的地址和未完成原因。见[网络回执](ingress.md#observe)。
 
+部署的 `services` 列出 Compose 子服务与非 Compose 的 OIC 单元；`unit_versions` 按单元名给出 `kind`、不可变 `digest`、包 `version`、`repository`、`commit` 与 `provenance_status`（`verified` / `partial` / `unverified`）。部署级 `version` 是发布快照，不代表任何子服务的版本。来源登记见[登记服务来源](../../running.md#登记服务来源)。
+
 #### 首次部署时如何选择版本和位置
 
 在 `discover` 传入 `include_choices=true` 且同时拥有 `status` 和 `preflight` 权限时，无筛选首页（可传 `limit`）会附上 `choices`。默认只返回列表和翻页信息。搜索、筛选和翻页时省略。各项只含授权范围内的名称，不含主机路径或凭据。

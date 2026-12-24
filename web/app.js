@@ -703,7 +703,12 @@ function serviceRow(r){
   const d=cache.get(r.deployment)||r;
   const icon=mark(d.project?d:r);
   const row=node('div','service');
+  const unit=r.service&&d.unit_versions?.[r.service];
+  const sub=unit?[unit.repository?repoName(unit.repository):'未登记仓库',
+    unit.kind==='bundle'?'Bundle':'',
+    unit.host&&unit.channel?unit.host+'/'+unit.channel:''].filter(Boolean).join(' · '):(r.project||r.deployment);
   const open=button(node('span','grow',node('b','clip',nameOf(r)),node('small','clip',r.project||r.deployment)),()=>openResource(r,page==='network'?'network':'status'),'service-name');
+  open.querySelector('small').textContent=sub;
   open.prepend(icon);
   const ingress=routesFor(d)[0],url=ingress&&urlFor(d,ingress);
   const domain=ingress?.domain||r.domains?.[0];
@@ -716,8 +721,18 @@ function serviceRow(r){
   const verdict=node('span','verdict',d.ingress_status==='verified'?svg('check'):null,
     d.ingress_status==='verified'?'已验证':domain?ingressLabel(d):'未开放');
   if(d.ingress_status==='verified')verdict.classList.add('verified');
-  const version=node('span','version',d.version||'—');
-  if(githubProject(r.project)&&d.version){version.title=d.version;version.textContent=d.version.slice(0,8)}
+  let text='—',title='';
+  if(unit){
+    text=unit.commit?.slice(0,8)||(unit.version&&unit.version!==unit.digest?unit.version:'')||
+      (unit.provenance_status==='partial'?'无源码提交':'未溯源');
+    title=[unit.repository,unit.commit,unit.version,unit.digest,
+      unit.host&&unit.channel?'OIC '+unit.host+'/'+unit.channel:'',unit.note].filter(Boolean).join('\n');
+  }else if(d.version){
+    text=d.version.length>16?d.version.slice(0,8):d.version;
+    title=(d.unit_versions?'部署版本（配置快照，不是子服务版本）\n':'')+d.version;
+  }
+  const version=node('span','version',text);
+  if(title)version.title=title;
   const arrow=node('span','go',page==='network'?'设置':'管理',svg('right'));
   if(page==='network'){
     const entries=routesFor(d);
@@ -1012,7 +1027,24 @@ function summary(d){
     }
     const dates=formatTime(d.observed_at)+(d.stale?' · 非实时记录':'');
     root.append(node('div','line',pill(d),badge(routesFor(d).length?ingressLabel(d):'未绑定域名',d.ingress_status==='verified'?'ok':'')),
-      node('p','lead','项目 '+d.project+' 在 '+d.environment+' 环境中的服务，当前版本为 '+(d.version||'未知')+'。'),buttons);
+      node('p','lead','项目 '+d.project+' 在 '+d.environment+' 环境中的服务，部署版本为 '+(d.version||'未知')+'。'+
+        (d.unit_versions?'各服务自己的提交、包版本与制品摘要见下方；部署版本不是子服务版本。':'')),buttons);
+    if(d.unit_versions){
+      const rows={},repos={};
+      for(const [name,item] of Object.entries(d.unit_versions)){
+        const digest=(item.digest||'').replace(/^sha256:/,'');
+        const parts=[item.commit?item.commit.slice(0,8):item.provenance_status==='partial'?'无源码提交':'未溯源'];
+        if(item.version&&item.version!==item.digest)parts.push(item.version);
+        if(item.kind==='bundle')parts.push('Bundle'+(item.members?.length?' · '+item.members.join('、'):''));
+        if(item.host&&item.channel)parts.push(item.host+'/'+item.channel);
+        if(digest)parts.push(digest.slice(0,8));
+        rows[name]=parts.join(' · ');
+        if(item.repository)repos[name]=link(item.repository+(item.commit?'/commit/'+item.commit:''),
+          repoName(item.repository)+(item.commit?'@'+item.commit.slice(0,8):''));
+      }
+      root.append(valueBox('服务版本与溯源',pairs(rows)));
+      if(Object.keys(repos).length)root.append(valueBox('GitHub 仓库',pairs(repos)));
+    }
     if(d.maintenance_error)root.append(node('p','danger','自动维护遇到问题，请检查操作记录。'));
     if(routesFor(d).length){
       const links=node('div','links');
