@@ -124,6 +124,10 @@ Bundle 升级先核对 dry-run 的成员包和全部待停实例。站点必须�
 
 ## 组合、维护与限制
 
+- 已接管的 Compose 组合需要调整环境或服务名时，使用同一 bundle 的
+  `python3 -B bundle.py --state /srv/ops/state --bundle /srv/ops/bundle --expect <rollout-sha256> --project <project> --environment <environment> --name <slot> --rehome`。
+  该命令只移动站点配置和 deployment 记录，不启动、停止或重建容器；要求目标空位、无 pending、
+  来源为 `compose`、旧位置标记 `adopt_only`，且 bundle 的服务序列和状态标记与当前 release 完全一致。
 - [One 集群工具](https://github.com/wyw-ai/loom-oi-server-kit/tree/main/deploy/one-cluster) 负责引导、锁定、入口和业务验收。初次接管检查 6 个实际副本和发布清单。普通滚动只切换声明内的服务。对单写实例的替换另走 Kit 停写、加密备份、重启、健康复核和 `import_maintenance`。该交接注销跨检查点的普通回滚，旧数据要走离线恢复。
 - 同站点使用 PostgreSQL 执行锁和本机目录锁，数据库断开时本地锁仍保护正在运行的操作。跨主机接管需另行核对现场。源与站点配置必须由维护者保护。原生程序、专用沙盒、外部备份和构建可由受信任的站点适配器实现。依赖匹配和配额检查已实现，通用桌面供应、跨机租约和所有上游自动升级尚未验收。
 - `set_policy` 配合 slot 中的 `monitor` 执行周期检查。监测身份单独授权，连续失败达到阈值、策略允许且有健康前版时才能自动回退。窗口为 UTC 小时。维护作业同样保留受理与执行记录。只允许清理预检列出且已失去引用的受管制品。
