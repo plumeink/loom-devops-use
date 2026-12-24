@@ -13,7 +13,7 @@ from executor.jobs import drain
 from manager.api import call
 from manager.maintenance import tick
 from manager.state import Store
-from sdk.contract import SERVICE, Refusal, check, compact
+from sdk.contract import ACTION_GROUP, Refusal, check, compact
 from sdk.manifest import bindings, manifest, snapshot
 
 BUILDER = """
@@ -73,7 +73,7 @@ class Trial(unittest.TestCase):
             monitor=dict(actor="operator", seconds=10, rollback=True),
         )
         grant = dict(
-            actions=list(SERVICE),
+            actions=list(ACTION_GROUP),
             approvals=["*"],
             projects=["demo"],
             environments=["team"],
@@ -330,7 +330,7 @@ class Trial(unittest.TestCase):
             )
 
     def test_contract(self):
-        self.assertEqual(len(SERVICE), 21)
+        self.assertEqual(len(ACTION_GROUP), 21)
         for bad in (
             dict(deployment="x", revision="two", name="another"),
             dict(revision="two"),

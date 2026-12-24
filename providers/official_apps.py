@@ -19,17 +19,13 @@ CHAT = ("list_scopes get_scope open_dm send_message get_message read_history cre
         "invite_member remove_member set_member_permissions leave_group")
 
 
-def service(channel, app, credential, actions, *, events=()):
+def grant(channel, app, credential, actions, *, events=()):
     require(re.fullmatch(r"[A-Z][A-Z0-9_]{0,125}", credential)
             and credential != "LOOM_DEVOPS_DATABASE_URL", "invalid_token_env")
-
-    def member(name, kind):
-        return dict(name=name, source=dict(channel=channel, app=app, **{kind: name}))
-
-    item = dict(access=dict(credential_env=credential),
-                actions=[member(a, "action") for a in actions.split()])
+    item = dict(channel=channel, app=app, access=dict(credential_env=credential),
+                actions=actions.split())
     if events:
-        item["events"] = [member(e, "event") for e in events]
+        item["events"] = list(events)
     return item
 
 
@@ -76,7 +72,6 @@ def generate(args):
     source = label(project + "-src")
     name = label(args.slot or project)
     instance = label(args.instance or package)
-    svc = label(args.service_name or kind)
     channel = label(args.channel)
     read_env = args.credential_env or ("LOOM_" + kind.upper() + "_SERVICE")
     oic.valid_origin(args.ois)
@@ -89,26 +84,26 @@ def generate(args):
     require(all(Path(local[k]).is_file() for k in ("binary", "config")), "invalid_path")
     if args.user:
         local["user"] = args.user
-    services = {}
+    ref = oic.instance_ref(channel, args.host, instance, package)
+    grants = []
     if kind == "registry":
-        services[svc] = service(channel, instance, read_env, READ)
+        grants.append(grant(channel, instance, read_env, READ))
         cfg = dict(source=label(args.registry_source or env), state_dir=str(data))
         if args.publisher or args.artifact_origin:
             require(args.publisher and args.artifact_origin, "publisher_origin_required")
             for origin in args.artifact_origin:
                 oic.valid_origin(origin)
-            writer = label(svc + "-publish")
             var = args.publisher_env
             require(read_env != var, "invalid_token_env")
-            services[writer] = service(channel, instance, var, WRITE)
+            grants.append(grant(channel, instance, var, WRITE))
             cfg.update(artifact_origins=[x.rstrip("/") for x in args.artifact_origin],
-                       publishers={f"consumer:{writer}:{var}": label(args.publisher)})
+                       publishers={f"consumer:{ref}:{var}": label(args.publisher)})
     else:
-        services[svc] = service(channel, instance, read_env, CHAT, events=["message_received"])
+        grants.append(grant(channel, instance, read_env, CHAT, events=["message_received"]))
         require(type(args.port) is int and 0 < args.port <= 65535, "invalid_port")
         token = _path(args.chat_token_file)
         require(not any(token.is_relative_to(p) for p in paths), "invalid_data_path")
-        cfg = dict(operator=f"consumer:{svc}:{read_env}",
+        cfg = dict(operator=f"consumer:{ref}:{read_env}",
                    actor=dict(issuer=label(args.issuer or env), subject=label(args.subject)),
                    port=args.port, deployment=project, view_id=instance,
                    db=str(data / "coverage.sqlite"), token_file=str(token))
@@ -127,14 +122,14 @@ def generate(args):
     receipts.mkdir(mode=0o700, parents=True, exist_ok=True)
     if kind == "chat":
         _chat_secret(token)
-    probe = dict(url=args.ois, token_env=read_env, channel=channel, service=svc)
+    probe = dict(url=args.ois, token_env=read_env, channel=channel, instance_ref=ref)
     probe["timeout_seconds"] = 5
     if args.ca_file:
         ca = _path(args.ca_file)
         require(args.ois.startswith("https://") and ca.is_file(), "invalid_probe_ca")
         probe["ca_file"] = str(ca)
     if args.ois.startswith("https://"):
-        for spec in services.values():
+        for spec in grants:
             spec["access"]["require_https"] = True
     conf = dict(provider="oic", local=local, instance=instance, package=package,
                 releases={pin: str(package_dir / "app.yaml")}, config=cfg)
@@ -144,7 +139,7 @@ def generate(args):
                revisions={revision: dict(path=str(root), digest=snapshot(root))})
     patch = dict(sources={source: src}, environments={env: dict(slots={name: slot})})
     (out / "site.patch.json").write_text(compact(patch) + "\n", encoding="utf8")
-    (out / "ois.patch.json").write_text(compact(dict(services=services)) + "\n", encoding="utf8")
+    (out / "ois.patch.json").write_text(compact(dict(instance_grants=grants)) + "\n", encoding="utf8")
     return patch
 
 
@@ -161,6 +156,8 @@ def validate(slot, release):
     probe = slot["consumer"]
     oic.valid_origin(probe["url"])
     require(probe["channel"] == conf["local"]["channel"] and
+            probe["instance_ref"] == oic.instance_ref(probe["channel"], conf["local"]["host"],
+                                                    conf["instance"], conf["package"]) and
             conf["package"] == doc["artifacts"][kind]["package"] == PACKAGES[kind],
             "official_site_mismatch")
     data = _path(slot["data"]["db"])
@@ -169,7 +166,7 @@ def validate(slot, release):
         require(str(data) == cfg["state_dir"], "official_site_mismatch")
     else:
         require(str(data / "coverage.sqlite") == cfg["db"]
-                and cfg["operator"] == "consumer:" + probe["service"] + ":" + probe["token_env"]
+                and cfg["operator"] == "consumer:" + probe["instance_ref"] + ":" + probe["token_env"]
                 and not _path(cfg["token_file"]).is_relative_to(data), "official_site_mismatch")
 
 
@@ -211,9 +208,11 @@ def check_ready(slot):
     deadline = time.monotonic() + 10
     while True:
         try:
-            result = oic.service_call(probe, probe["service"], conf["instance"],
-                                      "search_packages" if registry else "list_scopes",
-                                      {"keyword": "", "limit": 1} if registry else {"limit": 1})
+            action = "search_packages" if registry else "list_scopes"
+            result = oic.instance_call(
+                probe, probe["instance_ref"], conf["instance"], action,
+                {"keyword": "", "limit": 1} if registry else {"limit": 1},
+            )
             if registry:
                 require(result.get("source") == conf["config"]["source"], "official_site_mismatch")
             require(isinstance(result.get("items" if registry else "scopes"), list),
@@ -234,7 +233,7 @@ def main():
         for key in ("environment", "revision", "oic", "config", "host", "channel", "ois",
                     "out", "payload", "receipt-dir", "data-dir"):
             p.add_argument("--" + key, required=True)
-        for key in ("project", "slot", "instance", "service-name", "credential-env", "user", "ca-file"):
+        for key in ("project", "slot", "instance", "credential-env", "user", "ca-file"):
             p.add_argument("--" + key)
         if kind == "registry":
             p.add_argument("--registry-source")

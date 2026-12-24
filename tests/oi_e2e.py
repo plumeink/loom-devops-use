@@ -19,7 +19,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from executor.jobs import drain
 from manager.state import Store
-from sdk.contract import GROUPS, SERVICE, compact
+from providers.oic import instance_ref
+from sdk.contract import GROUPS, ACTION_GROUP, compact
 from sdk.manifest import snapshot
 from web.server import server_at
 
@@ -60,7 +61,7 @@ def test():
         source = dict(project="trial", current="one", revisions=dict(one=revision))
         actor = dict(
             token_env="LAB_MANAGER",
-            actions=list(SERVICE),
+            actions=list(ACTION_GROUP),
             projects=["trial"],
             approvals=["save_project"],
             sources=["trial"],
@@ -102,34 +103,25 @@ def test():
             }
         }
         keys = {k: secrets.token_hex(32) for k in ("ADMIN", "CHANNEL")}
-        services = {}
+        ref = instance_ref("lab", "lab", "loom-devops", "")
+        grants = {}
         allowed = []
-        for n, (svc, names) in enumerate(GROUPS.items()):
-            var = "LAB_SERVICE_" + str(n)
+        for n, (group, names) in enumerate(GROUPS.items()):
+            var = "LAB_GRANT_" + str(n)
             keys[var] = secrets.token_hex(32)
-            services[svc] = dict(
-                access=dict(credential_env=var),
-                actions=[
-                    dict(
-                        name=a, source=dict(channel="lab", app="loom-devops", action=a)
-                    )
-                    for a in names.split()
-                ],
-            )
-            allowed.append(
-                dict(
-                    service=svc,
-                    identity="consumer:" + svc + ":" + var,
-                    grant_file=str(root / "grant"),
-                )
-            )
+            grants[group] = dict(channel="lab", app="loom-devops", actions=names.split(),
+                                 access=dict(credential_env=var))
+            allowed.append(dict(
+                instance_ref=ref, identity=f"consumer:{ref}:{var}", actions=names.split(),
+                grant_file=str(root / "grant"),
+            ))
         server = dict(
             version=1,
             state_dir=".ois",
             server=dict(listen=addr, public_url=origin, data_file="state.json"),
             admin=dict(token_env="ADMIN"),
             channels=dict(lab=dict(expected_host_id="lab", credential_env="CHANNEL")),
-            services=services,
+            instance_grants=list(grants.values()),
         )
         (root / "key").write_text(keys["CHANNEL"])
         client = dict(
@@ -169,13 +161,14 @@ def test():
         command("load", str(cfg))
 
         def call(action, args):
-            svc = SERVICE[action]
+            svc = ACTION_GROUP[action]
             req = urllib.request.Request(
                 origin + "/api/v1/exec",
-                compact(dict(service=svc, action=action, arguments=args)).encode(),
+                compact(dict(instance_ref=ref, action=action, arguments=args,
+                             expected_source=dict(channel="lab", app="loom-devops", action=action))).encode(),
                 headers={
                     "Authorization": "Bearer "
-                    + keys[services[svc]["access"]["credential_env"]],
+                    + keys[grants[svc]["access"]["credential_env"]],
                     "Content-Type": "application/json",
                 },
             )
@@ -213,7 +206,7 @@ def test():
         assert call("save_project", args) == done
         assert call("status", dict(target=dict(project="trial")))["revision"] == 1
         print(
-            "PASS OIS / OIC / loom-devops / manager: 21 actions, 5 service groups, scoped listing, approved registration, replay"
+            "PASS OIS / OIC / loom-devops / manager: 21 actions, 5 scoped grants, scoped listing, approved registration, replay"
         )
 
 

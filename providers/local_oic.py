@@ -113,8 +113,11 @@ def _transition_revision(row, settings, previous):
     state = dict(name=row["instance_id"], package=row["package"], owner="local", autostart=False)
     if settings:
         state["config"] = loads(compact(settings))  # Go sorts map keys, not struct fields.
-    if service := row.get("service"):
-        state["service"] = dict(name=service["name"], actions=service["actions"], auto_publish=False)
+    if exports := row.get("exports"):
+        state["exports"] = {}
+        if exports.get("instance_ref"):
+            state["exports"]["instance_ref"] = exports["instance_ref"]
+        state["exports"]["actions"] = exports["actions"]
 
     def revision(running, prior):
         state.update(autostart=running, revision=prior)
@@ -157,7 +160,7 @@ def _reconcile(conf, intent, package, digest):
         return _cli(local, *args, **kwargs)
 
     status = call("status")
-    require(status.get("running") and status["service"] == "oic", "provider_offline")
+    require(status.get("running") and status["instance_ref"] == "oic", "provider_offline")
     host = status["status"]
     require(host["host_id"] == local["host"] and host["channel_id"] == local["channel"],
             "unexpected_host")

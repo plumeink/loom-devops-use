@@ -1,6 +1,8 @@
 """Local packaging tests. No network, credentials or sibling repositories required."""
 import hashlib
 import json
+import subprocess
+import sys
 import tempfile
 import unittest
 import zipfile
@@ -87,6 +89,49 @@ class RegistryBuild(unittest.TestCase):
             self.assertEqual(z.read("store.py"), b"y = 2")
             command = yaml.safe_load(z.read("app.yaml"))["runtime"]["command"]
             self.assertIn("-B", command)
+
+    def test_linux_build_leaves_windows_code_mode_for_the_native_runner(self):
+        self.source("loom-oi", {
+            "apps/code-mode/app.yaml": "app: {code: code-mode}\nruntime: {command: [./loom-code-mode]}",
+        })
+        with patch.object(build.sys, "platform", "linux"), patch.object(build, "native", return_value=b"worker") as native:
+            release, = self.catalog("--only", "code-mode")
+            self.assertEqual(release["manifest"]["platform"], "linux")
+            self.assertEqual(native.call_count, 1)
+            self.assertEqual(native.call_args.args[2], "linux")
+            excluded = json.loads((self.out / "manifest.json").read_bytes())["excluded"]
+            self.assertIn("loom-oi/apps/code-mode/windows", {item["source"] for item in excluded})
+            with self.assertRaisesRegex(ValueError, "Windows MSVC"):
+                self.catalog("--only", "code-mode", "--platform", "windows")
+
+    def test_windows_code_mode_zip_requires_ready_and_real_execution(self):
+        # Run a protocol fixture from the staged ZIP on any test host.
+        popen = subprocess.Popen
+
+        def run_fixture(command, **kwargs):
+            return popen([sys.executable, "-I", *command], **kwargs)
+
+        worker = """import json
+start = json.loads(input())
+assert start['type'] == 'start' and start['protocol'] == 1
+print(json.dumps(dict(type='ready', protocol=1, handlers=['execute'])), flush=True)
+call = json.loads(input())
+assert call['type'] == 'invoke' and call['handler'] == 'execute' and call['input']['code'] == 'return 6*7'
+print(json.dumps(dict(type='result', call_id=call['call_id'], result=ANSWER)), flush=True)
+"""
+        manifest = dict(publisher="fixture", name="code-mode", platform="windows", arch="amd64", version="1.2.3")
+        files = {"app.yaml": (b"app: {code: code-mode}\nruntime: {command: [./loom-code-mode.exe]}", 0o644)}
+        self.out.mkdir()
+        with patch.object(subprocess, "Popen", side_effect=run_fixture):
+            for source, message in (("raise SystemExit(1)", "during start"),
+                                    (worker.replace("ANSWER", "0"), "failed to execute")):
+                files["loom-code-mode.exe"] = (source.encode(), 0o755)
+                with self.assertRaisesRegex(RuntimeError, message):
+                    build.save_zip(self.out, "app", manifest, files)
+                self.assertFalse(list(self.out.rglob("*.zip")))
+            files["loom-code-mode.exe"] = (worker.replace("ANSWER", "42").encode(), 0o755)
+            release = build.save_zip(self.out, "app", manifest, files)
+            self.assertTrue((self.out / release["path"]).is_file())
 
     def test_bundle_has_same_bytes_and_pins_as_platform_packages(self):
         files = {"go.mod": "", "go.sum": "", "internal/protocol/protocol.go": "",

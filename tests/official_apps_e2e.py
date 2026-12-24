@@ -69,7 +69,7 @@ def test():
         grant = dict(actions=["*"], projects=["*"], deployments=["*"], environments=["lab"],
                      sources=["*"], approvals=["*"], intents=["*"], token_env="CATALOG_TEST")
         site = dict(version=1, sources={}, environments={"lab": {"slots": {}}}, grants={"operator": grant})
-        services = {}
+        grants = {}
         slots = site["environments"]["lab"]["slots"]
         for kind in ("registry", "chat"):
             cli = [sys.executable, "-B", "-m", "providers.official_apps", kind,
@@ -85,13 +85,16 @@ def test():
             doc = json.loads((root / kind / "site.patch.json").read_text())
             site["sources"].update(doc["sources"])
             slots.update(doc["environments"]["lab"]["slots"])
-            services.update(json.loads((root / kind / "ois.patch.json").read_text())["services"])
-        assert len(services["chat"]["actions"]) == 11 and len(services["chat"]["events"]) == 1
-        keys = {s["access"]["credential_env"]: secrets.token_hex(24) for s in services.values()}
+            items = json.loads((root / kind / "ois.patch.json").read_text())["instance_grants"]
+            grants[kind] = items[0]
+            if kind == "registry":
+                grants["registry-publish"] = items[1]
+        assert len(grants["chat"]["actions"]) == 11 and len(grants["chat"]["events"]) == 1
+        keys = {s["access"]["credential_env"]: secrets.token_hex(24) for s in grants.values()}
         keys.update(ADMIN=secrets.token_hex(24), CHANNEL=secrets.token_hex(24))
         server.write_text(compact(dict(version=1, state_dir=".ois", server=dict(
             listen=addr, public_url=origin, data_file="state.json"), admin=dict(token_env="ADMIN"),
-            channels=dict(lab=dict(expected_host_id="lab", credential_env="CHANNEL")), services=services)))
+            channels=dict(lab=dict(expected_host_id="lab", credential_env="CHANNEL")), instance_grants=list(grants.values()))))
         (root / "key").write_text(keys["CHANNEL"])
         resources.enter_context(patch.dict(os.environ, dict(keys, CATALOG_TEST=secrets.token_hex(32))))
         (db.path / "site.json").write_text(compact(site))
@@ -127,8 +130,9 @@ def test():
             return op["deployment"]
 
         def call(svc, action, **args):
-            conf = dict(url=origin, channel="lab", token_env=services[svc]["access"]["credential_env"])
-            return oic.service_call(conf, svc, "loom-chat" if svc == "chat" else "registry", action, args)
+            conf = dict(url=origin, channel="lab", token_env=grants[svc]["access"]["credential_env"])
+            app = grants[svc]["app"]
+            return oic.instance_call(conf, oic.instance_ref("lab", "lab", app, app), app, action, args)
 
         def run(intent, dep):
             apply("change_runtime", api("preflight", action="change_runtime",
