@@ -41,6 +41,14 @@ def docker(*args, timeout=120):
     return command(["docker", *args], timeout)
 
 
+def compose_argv():
+    try:
+        command(["docker", "compose", "version"], timeout=5)
+    except Refusal:
+        return ["docker-compose"]
+    return ["docker", "compose"]
+
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args):
         return None
@@ -142,7 +150,7 @@ def image_id(image):
 
 def composition(root, roll):
     return [
-        "compose",
+        *compose_argv(),
         "--env-file",
         os.devnull,
         "--project-name",
@@ -159,7 +167,7 @@ def build(site, release):
     if "compose" in spec:
         roll = spec["compose"]
         inspected = loads(
-            docker(*composition(root, roll), "config", "--format", "json")
+            command([*composition(root, roll), "config", "--format", "json"])
         )
         for step in roll["steps"]:
             unit = step["service"]
@@ -332,14 +340,14 @@ def action(site, slot, dep, release, name, intent, key):
         root = root_for(site, release)
         args = composition(root, roll)
         if intent == "stop":
-            docker(*args, "stop", name)
+            command([*args, "stop", name])
         elif intent == "undeploy":
-            docker(*args, "rm", "-s", "-f", name)
+            command([*args, "rm", "-s", "-f", name])
         else:
             step = next(s for s in roll["steps"] if s["service"] == name)
             if intent != "probe":
                 flags = ["--force-recreate"] if intent == "restart" else []
-                docker(
+                command([
                     *args,
                     "up",
                     "-d",
@@ -350,8 +358,8 @@ def action(site, slot, dep, release, name, intent, key):
                     "--wait",
                     *flags,
                     name,
-                )
-            actual = docker(*args, "ps", "-q", name)
+                ])
+            actual = command([*args, "ps", "-q", name])
             require(
                 actual
                 and docker("inspect", "-f", "{{.Image}}", actual) == step["image"],
