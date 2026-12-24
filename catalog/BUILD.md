@@ -41,7 +41,7 @@ python catalog/build.py --root .. --repo loom-oi --publisher polaris-b \
 
 ## 清单来源与运行要求
 
-表中应用默认支持两个平台。Python 包要求宿主机能通过清单指定的命令启动 Python 3.11 以上。
+表中应用默认支持两个平台。Python 包要求宿主机能通过清单指定的命令启动 Python 3.11 以上。普通解释器命令在 Linux 上使用 `python3`，在 Windows 上使用 `python`。显式指定的绝对路径和降权命令保持不变。构建器拒绝带有旧 `service` 声明的清单。
 站点提供数据库、授权、服务和外部程序。代码包不含用户记录、服务凭据、个人配置或运行结果。
 
 | 本地仓库 | 源码目录 | Registry 名称与要求 |

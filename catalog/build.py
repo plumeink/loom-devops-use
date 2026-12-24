@@ -177,14 +177,8 @@ def yaml_bytes(data):
 
 def app_document(raw):
     doc = yaml.load(raw, Loader=ManifestLoader)
-    if doc["app"]["code"] == "memory-use":
-        # An episode has five unconstrained JSON properties. OIC requires a
-        # concrete type on every "properties" entry. Exact patternProperties
-        # retain all allowed values and keep additionalProperties: false.
-        episode = doc["actions"]["record_experience"]["input_schema"]["properties"]["episode"]
-        for key in ("actor", "action", "outcome", "timeline", "tags"):
-            if episode["properties"].get(key) == {}:
-                episode.setdefault("patternProperties", {})[f"^{key}$"] = episode["properties"].pop(key)
+    if "service" in doc:
+        raise ValueError("Legacy service declarations are not publishable. Declare exports.actions.")
     return doc
 
 
@@ -256,8 +250,8 @@ def package(src, name, recipe, platform, version, commit):
                     items[asset.relative_to(src).as_posix()] = asset
         if "-B" not in command:
             command.insert(1, "-B")  # No __pycache__ writes into the verified package.
-        if name in ("loom-devops", EVAL) and platform == "windows":
-            command[0] = "python"
+        if command[0] in {"python", "python3"}:
+            command[0] = "python" if platform == "windows" else "python3"
         if name == EVAL:
             # The isolated evaluator imports its library from the worker's
             # parent, and reads its own action declarations beside worker.py.

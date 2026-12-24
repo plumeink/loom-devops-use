@@ -40,8 +40,7 @@ class Iteration(unittest.TestCase):
                 ois_id="ois-lab",
                 instance="registry",
                 channel="work",
-                service="registry",
-                write_service="publish",
+                instance_ref="inst-registry",
                 token_env="PUBLISH",
                 read_token_env="READ",
                 publisher="team",
@@ -75,11 +74,11 @@ class Iteration(unittest.TestCase):
         )
 
     def package(self, extra=False, *, version="1.0.0", request_id="r1"):
-        service = dict(name="echo-use", actions=["echo"])
+        exports = dict(actions=["echo"])
         app = dict(
             version=1,
             app=dict(code="echo-use", version=version),
-            service=service,
+            exports=exports,
             runtime=dict(command=["python3", "-B", "worker.py"]),
             actions=dict(echo={}),
         )
@@ -105,7 +104,7 @@ class Iteration(unittest.TestCase):
             request_id=request_id,
             package="echo-use",
             version=version,
-            service=service,
+            exports=exports,
             action="echo",
             sample=dict(input={"text": "sample"}, expected={"message": "sample"}),
             sha256=sha,
@@ -154,8 +153,8 @@ class Iteration(unittest.TestCase):
         first = self.cmd("review")
         first.update(status="active")
         self.db.put("iteration", first["key"], first)
-        slot = dict(current=first["key"], generation=1, member="tools.echo-use.echo",
-                    toolset="tools.echo-use", granted=True)
+        slot = dict(current=first["key"], generation=1, member="tools.inst-speaker.echo",
+                    choice=dict(ref="speaker", actions=["echo"]), granted=True)
         self.db.put("iteration_slot", "test", slot)
 
         # Windows becomes an approved destination only after the Linux release.
@@ -278,6 +277,69 @@ class Iteration(unittest.TestCase):
         with self.assertRaisesRegex(Refusal, "probe_changed"):
             self.cmd("run")
 
+    def test_discovery_pins_one_instance_among_matching_package_names(self):
+        self.config["ra"] = dict(agent="tester", owner="qa")
+        candidates, tools = [], []
+        for host, name in [("desk", "speaker"), ("work", "other"), ("work", "speaker")]:
+            ref = ra.oic.instance_ref("work", host, name, "echo-use")
+            action = dict(id="echo", name="echo", model_name="echo_use_echo")
+            candidates.append(dict(ref="tools:" + ref, instance_ref=ref, instance="tools",
+                                   kind="app", app="echo-use", channel="work", name=name,
+                                   host=host, ready=True, actions=[action]))
+            binding = dict(instance_ref=ref, package="echo-use", app_instance=name,
+                           host=host, member="echo", source=dict(channel="work", app=name, action="echo"),
+                           equivalence=["ois-lab", host, name, "echo", "execution", "access"])
+            tools.append(dict(source="oi", instance="tools", model_name="echo_use_echo", binding=binding))
+        docs = {
+            "plugins": [dict(id="tools", package="internal-tools", oi_onboarding_id="ois-lab", enabled=True)],
+            "plugins/tools/refresh": dict(id="tools"),
+            "agents/tester/capabilities?all=true": candidates,
+            "catalog/tools": tools,
+        }
+        with patch.object(ra, "api", lambda conf, path, *args: docs[path]):
+            tool, choice = ra.discover(self.config)
+            self.assertEqual(tool, tools[-1])
+            self.assertEqual(choice, dict(ref=candidates[-1]["ref"], actions=["echo"]))
+            tools.pop()
+            with self.assertRaisesRegex(Refusal, "ra_binding_mismatch"):
+                ra.discover(self.config)
+
+    def test_grant_changes_only_selected_instance_action_and_session(self):
+        self.config["ra"] = dict(agent="tester", owner="qa", session="sid")
+        choice = dict(ref="tools:one", actions=["echo"])
+        tool = dict(id="tools.inst-speaker.echo", revision="v1", model_name="echo_use_echo")
+        other = dict(ref="tools:two")
+        original = [other, dict(ref="tools:one", actions=["read"])]
+        updated = [other, dict(ref="tools:one", actions=["read", "echo"])]
+        docs = {
+            "agents/tester": dict(id="tester", owner="qa", revision="a", allowed_selection=original,
+                                  default_selection=[other], tools=[dict(tool="clock")]),
+            "sessions/sid": dict(id="sid", agent_id="tester", revision="s", selection=original),
+        }
+
+        def api(conf, path, data=None):
+            doc = docs[path]
+            if data:
+                self.assertEqual(data["expected_revision"], doc["revision"])
+                field = "selection" if path.startswith("sessions/") else "allowed_selection"
+                self.assertEqual(set(data), {"expected_revision", field})
+                doc.update({field: data[field], "revision": doc["revision"] + "1"})
+            return doc
+
+        slot, row = {}, {}
+        with patch.object(ra, "discover", return_value=(tool, choice)), patch.object(ra, "api", api):
+            ra.grant(self.db, slot, row, self.config, lambda *a, **kw: None)
+            self.assertEqual(docs["agents/tester"]["allowed_selection"], updated)
+            self.assertEqual(docs["sessions/sid"]["selection"], updated)
+            self.assertEqual(row["grant_intent"]["choice"], choice)
+            ra.revoke(slot, self.config)
+            self.assertEqual(docs["agents/tester"]["allowed_selection"], original)
+            self.assertEqual(docs["agents/tester"]["default_selection"], [other])
+            self.assertEqual(docs["agents/tester"]["tools"], [dict(tool="clock")])
+            docs["agents/tester"]["allowed_selection"] = [dict(ref=choice["ref"])]
+            with self.assertRaisesRegex(Refusal, "ra_shared_grant"):
+                ra.revoke(slot, self.config)
+
     def test_original_probe_and_authorized_receipt(self):
         self.config["ra"] = dict(
             url="http://127.0.0.1:12000", token_env="RA", owner="qa", agent="tester"
@@ -285,11 +347,12 @@ class Iteration(unittest.TestCase):
         self.write_site()
         row = self.cmd("review")
         row["activated_at"] = 1000
-        slot = dict(
-            member="tools.echo-use.echo", toolset="tools.echo-use", granted=True
-        )
+        choice = dict(ref="tools:one", actions=["echo"])
+        slot = dict(member="tools.inst-speaker.echo", choice=choice, granted=True)
         binding = dict(
-            service="echo-use",
+            instance_ref=ra.instance_ref(self.config),
+            package="echo-use",
+            app_instance="speaker",
             member="echo",
             host="work",
             source=dict(channel="work", app="speaker", action="echo"),
@@ -318,11 +381,10 @@ class Iteration(unittest.TestCase):
             "agents/tester": dict(
                 owner="qa",
                 id="tester",
-                grants=dict(tools=[slot["member"]]),
-                tools=[dict(tool=slot["member"])],
+                allowed_selection=[choice],
             ),
             "sessions/sid": dict(
-                id="sid", agent_id="tester", services=[slot["toolset"]]
+                id="sid", agent_id="tester", selection=[choice]
             ),
             "runs/run": dict(
                 id="run",
@@ -343,9 +405,13 @@ class Iteration(unittest.TestCase):
                 (proof, dict(oi_call_id=None)),
                 (proof, dict(result={"structuredContent": {"message": "wrong"}})),
                 (binding, dict(host="other")),
+                (binding, dict(instance_ref="inst-other")),
+                (binding, dict(package="other")),
+                (binding, dict(app_instance="other")),
                 (refresh, dict(step=4)),
                 (docs["runs/run"], dict(admitted_us=999999)),
-                (docs["agents/tester"], dict(grants={})),
+                (docs["agents/tester"], dict(allowed_selection=[])),
+                (docs["sessions/sid"], dict(selection=[dict(ref="tools:one", actions=["read"])])),
             ]:
                 with patch.dict(obj, change), self.assertRaises(Refusal):
                     ra.verify(row, slot, self.config, "run")

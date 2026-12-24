@@ -4,7 +4,7 @@
 
 | 要解决的问题 | 阅读位置 |
 | --- | --- |
-| Agent 要查、发布或恢复时，该调用什么、需要什么权限 | [五个 Service 与 21 个目标 Action](reference/actions.md) |
+| Agent 要查、发布或恢复时，该调用什么、需要什么权限 | [五组动作 与 21 个目标 Action](reference/actions.md) |
 | 给 Polaris-A 的服务指定一个域名，什么情况下算成功 | [公网交付与映射验收](goals/ingress.md) |
 | 多个根域名、多个 FRPS、直连、多副本怎样组合，由谁分配流量 | [入口拓扑与路由规则](architecture/ingress.md) |
 | 怎样声明端点、加域名、覆盖泛域名或切换线路 | [服务入口契约](reference/ingress.md) |

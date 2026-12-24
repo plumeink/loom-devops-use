@@ -89,6 +89,7 @@ class RegistryBuild(unittest.TestCase):
             self.assertEqual(z.read("store.py"), b"y = 2")
             command = yaml.safe_load(z.read("app.yaml"))["runtime"]["command"]
             self.assertIn("-B", command)
+            self.assertEqual(command[0], "python3")
 
     def test_linux_build_leaves_windows_code_mode_for_the_native_runner(self):
         self.source("loom-oi", {
@@ -179,8 +180,10 @@ print(json.dumps(dict(type='result', call_id=call['call_id'], result=ANSWER)), f
     def test_manifest_preserves_json_names_and_open_values(self):
         magpie = build.app_document("app: {code: magpie-use}\nproperties: {on: {default: false}}")
         self.assertEqual(magpie["properties"], {"on": {"default": False}})
-        episode = {"properties": {"summary": {"type": "string"}, "tags": {}},
-                   "additionalProperties": False}
+        with self.assertRaisesRegex(ValueError, "service"):
+            build.app_document("app: {code: old}\nservice: {name: old}")
+        episode = {"properties": {"summary": {"type": "string"}},
+                   "patternProperties": {"^tags$": {}}, "additionalProperties": False}
         memory = build.app_document(json.dumps({"app": {"code": "memory-use"}, "actions": {
             "record_experience": {"input_schema": {"properties": {"episode": episode}}}}}))
         result = memory["actions"]["record_experience"]["input_schema"]["properties"]["episode"]

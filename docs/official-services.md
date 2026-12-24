@@ -41,11 +41,11 @@ python3 -B -m providers.official_apps chat "${common[@]}" \
 
 - 管理器保管来源快照、安装回执和站点配置。每次生成使用新目录，保持发行文件不可写。若管理器和 OIC 使用不同账号，给 OIC 用户只读遍历输出目录、读取 `source/package` 和执行 Registry 二进制的权限。管理器以指定的非 root 用户运行本机 CLI。Windows 和同账户启动时省略 `--user`。
 - 业务数据目录归 OIC 用户且仅其可写。Chat 的独立令牌文件夹需事先创建，文件不存在时生成随机令牌。将令牌文件交给 OIC 用户独占读取，放在源码、数据备份和安装回执之外。Chat 使用回环端口，适配器和 HTTP 服务随同一实例启停，聊天记录在 `chat.sqlite`，补读位置和视图锁单独保存。发布 11 个操作和 `message_received` 事件。一个实例固定绑定一个 Actor。
-- Registry 始终提供 6 个查询操作。仅在同时指定发布者和可访问的制品源时额外生成独立发布 Service，处理发布包、发布组合和废弃版本。上例使用同机 [DevOps 制品服务](iteration.md) 的回环端口，跨机交付需选择目标设备可访问的受信 HTTPS 地址。索引持久化在 `releases.json`。目录启动不自动发布项目，也不授予设备安装权。
+- Registry 始终提供 6 个查询操作。仅在同时指定发布者和可访问的制品源时额外为同一实例生成独立写授权，用于发布包和组合。可调用的动作仍受清单的 `exports.actions` 限制。上例使用同机 [DevOps 制品服务](iteration.md) 的回环端口，跨机交付需选择目标设备可访问的受信 HTTPS 地址。索引持久化在 `releases.json`。目录启动不自动发布项目，也不授予设备安装权。
 
 ### 接入站点
 
-1. 将各自 `ois.patch.json` 的 Service 按名称逐项核对，用 OIS 管理接口预检并创建。只添加空闲名称。OIS 的每个进程都需单独配置相同的凭据引用和对应的非空值。管理器仅需查询身份 `LOOM_REGISTRY_SERVICE` 和绑定身份 `LOOM_CHAT_SERVICE`。发布身份 `LOOM_REGISTRY_PUBLISH` 独立保管。凭据值不写入清单和管理台。Chat 的本地令牌与 OIS 身份分开。
+1. 核对各 `ois.patch.json` 的 `instance_grants`，按通道、实例和调用身份逐项合并到 OIS 配置，避免重复。OIS 的每个进程都需单独配置相同的凭据引用和对应的非空值。管理器仅需查询身份 `LOOM_REGISTRY_SERVICE` 和绑定身份 `LOOM_CHAT_SERVICE`。发布身份 `LOOM_REGISTRY_PUBLISH` 独立保管。凭据值不写入清单和管理台。Chat 的本地令牌与 OIS 身份分开。
 2. 备份站点后合并各自 `site.patch.json` 中的 `sources` 与相应环境的 `slots` 条目，不替换其他条目。仅给预期操作者增加项目和来源的可见范围，按上节授权发布。模板固定目标 Host、通道、包、单一实例和数据目录，不能自动接管外部同名实例。官方包不依赖 Registry 引导自身。
 3. 确认发布后查看 OIS 的 `registry.search_packages` 和 `chat.list_scopes`。DevOps 先核对 OIC 的来源摘要、实例归属、就绪和登记，再通过授权身份实调并校验响应。服务下线保留数据、回执按实例生命周期管理。数据迁移须单独审核，操作前先停写并备份。
 
