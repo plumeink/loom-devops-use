@@ -274,6 +274,7 @@ class SystemdActivation(unittest.TestCase):
         self.root = Path(tmp.name)
         self.binary = self.root / "nginx"
         self.binary.write_bytes(b"")
+        self.binary.chmod(0o755)
         self.config = {
             "kind": "systemd",
             "directory": str(self.root),
