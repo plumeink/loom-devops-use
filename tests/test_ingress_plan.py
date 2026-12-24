@@ -128,6 +128,8 @@ class IngressPlanning(unittest.TestCase):
             redirect_to="/",
             exact_redirect_to="/api/",
             plain_fallback=True,
+            exact_only=True,
+            prefix_only=False,
         )
         self.assertEqual(
             validate_endpoints({"web": compat}, {"server": {}}), {"web": compat}
@@ -143,6 +145,9 @@ class IngressPlanning(unittest.TestCase):
             dict(redirect_to="/api//"),
             dict(exact_redirect_to="/.."),
             dict(plain_fallback="on"),
+            dict(exact_only="yes"),
+            dict(prefix_only="yes"),
+            dict(exact_only=True, prefix_only=True),
         ):
             item = dict(compat)
             item["protocol"] = "http"

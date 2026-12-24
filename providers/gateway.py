@@ -164,6 +164,13 @@ def _handler(route, config, pools):
                 "invalid_proxy_prefix")
     fallback = route.get("plain_fallback", False)
     require(type(fallback) is bool, "invalid_plain_fallback")
+    exact_only = route.get("exact_only", False)
+    prefix_only = route.get("prefix_only", False)
+    require(
+        type(exact_only) is bool and type(prefix_only) is bool
+        and not (exact_only and prefix_only),
+        "invalid_path_shape",
+    )
     target = _pool(route, config, pools)
     lines = []
     ref = route.get("ingress_id")
@@ -252,6 +259,14 @@ def _vhost(host, paths, config, pools, listener):
     for path, route in sorted(paths.items()):
         body = _handler(route, config, pools)
         access = route.get("access", "public")
+        exact_only = route.get("exact_only", False)
+        prefix_only = route.get("prefix_only", False)
+        require(
+            type(exact_only) is bool and type(prefix_only) is bool
+            and not (exact_only and prefix_only)
+            and not ((exact_only or prefix_only) and path == "/"),
+            "invalid_path_shape",
+        )
         exact_redirect = route.get("exact_redirect_to")
         exact_body = None
         if exact_redirect is not None:
@@ -302,7 +317,14 @@ def _vhost(host, paths, config, pools, listener):
                 "    }",
             ])
             body = [f"error_page 418 = {read};", "if ($loom_retryable) { return 418; }", *body]
-        locations = ["/"] if path == "/" else ["= " + path, "^~ " + path + "/"]
+        if path == "/":
+            locations = ["/"]
+        elif exact_only:
+            locations = ["= " + path]
+        elif prefix_only:
+            locations = ["^~ " + path + "/"]
+        else:
+            locations = ["= " + path, "^~ " + path + "/"]
         for location in locations:
             lines.append(f"    location {location} {{")
             lines.extend(

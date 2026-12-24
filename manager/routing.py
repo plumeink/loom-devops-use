@@ -149,6 +149,8 @@ def _targets(site, dep, release, route, verify=False):
         "redirect_to",
         "exact_redirect_to",
         "plain_fallback",
+        "exact_only",
+        "prefix_only",
     ):
         if key in shape:
             result[key] = shape[key]

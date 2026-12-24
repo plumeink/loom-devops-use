@@ -73,7 +73,7 @@ def validate_endpoints(endpoints, units):
             item,
             "unit protocol port health",
             "default tls_name proxy_prefix body_limit read_timeout send_timeout "
-            "redirect_to exact_redirect_to plain_fallback",
+            "redirect_to exact_redirect_to plain_fallback exact_only prefix_only",
         )
         require(label(item["unit"]) in units, "unknown_endpoint_unit")
         require(item["protocol"] in ("http", "https", "websocket"), "invalid_protocol")
@@ -108,6 +108,11 @@ def validate_endpoints(endpoints, units):
         fallback = item.get("plain_fallback", False)
         require(type(fallback) is bool, "invalid_plain_fallback")
         require(not fallback or prefix is not None, "invalid_plain_fallback")
+        exact_only = item.get("exact_only", False)
+        prefix_only = item.get("prefix_only", False)
+        require(type(exact_only) is bool and type(prefix_only) is bool,
+                "invalid_path_shape")
+        require(not exact_only or not prefix_only, "invalid_path_shape")
         require(type(item.get("default", False)) is bool, "invalid_default")
         if item.get("default"):
             require(not default, "ambiguous_endpoint")

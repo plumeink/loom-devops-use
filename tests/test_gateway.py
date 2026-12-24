@@ -91,6 +91,10 @@ class GatewayContract(unittest.TestCase):
                   body_limit=2 * 1024**2, read_timeout=120),
             route(path="/old", upstreams={"default": ["ra:7331"]},
                   redirect_to="/"),
+            route(path="/health", upstreams={"default": ["ra:7331"]},
+                  exact_only=True),
+            route(path="/api", upstreams={"default": ["ra:7331"]},
+                  prefix_only=True),
         ], config)
         self.assertIn("listen unix:/run/ra-link/ra.sock;", conf)
         self.assertIn("/webui$uri$is_args$args;", conf)
@@ -98,10 +102,18 @@ class GatewayContract(unittest.TestCase):
         self.assertIn("client_max_body_size 2097152;", conf)
         self.assertIn("proxy_read_timeout 120s;", conf)
         self.assertIn("return 308 /;", conf)
+        self.assertIn("location = /health {", conf)
+        self.assertNotIn("location ^~ /health/ {", conf)
+        self.assertIn("location ^~ /api/ {", conf)
+        self.assertNotIn("location = /api {", conf)
         self.assertIn("location = /magpie {", conf)
         self.assertIn("return 308 /magpie/;", conf)
         self.assertEqual(gateway.render([
             route(path="/old", upstreams={"default": ["ra:7331"]}, redirect_to="/"),
+            route(path="/health", upstreams={"default": ["ra:7331"]},
+                  exact_only=True),
+            route(path="/api", upstreams={"default": ["ra:7331"]},
+                  prefix_only=True),
             route(path="/magpie", upstreams={"default": ["magpie:80"]},
                   exact_redirect_to="/magpie/",
                   body_limit=2 * 1024**2, read_timeout=120),
@@ -116,6 +128,9 @@ class GatewayContract(unittest.TestCase):
             {"redirect_to": "/.."},
             {"exact_redirect_to": "/.."},
             {"exact_redirect_to": "/magpie//"},
+            {"exact_only": True, "path": "/"},
+            {"prefix_only": True, "path": "/"},
+            {"exact_only": True, "prefix_only": True},
         ):
             with self.subTest(change=change), self.assertRaises(Refusal):
                 gateway.render([route(**change)], {})
