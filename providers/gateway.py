@@ -369,10 +369,12 @@ def render(routes, config):
     """Generate the complete site, including explicit deny-by-default rules."""
     port = config.get("listen", 8080)
     pid_file = config.get("pid_file", "/tmp/loom-gateway.pid")
+    access_log = config.get("access_log", "/dev/stdout")
     kind = config.get("kind", "docker")
     host_mode = kind == "systemd"
     require(type(port) is int and 0 < port <= 65535, "invalid_listener")
     _path(pid_file)
+    _path(access_log)
     require(kind in ("docker", "systemd"), "invalid_gateway_kind")
     if host_mode:
         require(
@@ -422,7 +424,7 @@ http {
     server_names_hash_bucket_size 512;
     map_hash_bucket_size 512;
     log_format loom '$request_id $host $status $upstream_addr $upstream_status';
-    access_log /dev/stdout loom;
+    access_log """ + access_log + r""" loom;
     proxy_http_version 1.1;
     proxy_read_timeout 3600s;
     proxy_send_timeout 3600s;
