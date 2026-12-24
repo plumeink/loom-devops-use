@@ -159,8 +159,8 @@ function formatTime(v){
 }
 function targetOf(row){return {[row.kind]:row[row.kind]}}
 function nameOf(row){return row.name||row[row.kind]||row.deployment||'—'}
-function serviceList(rows){
-  if(page!=='deployment')return rows;
+function serviceList(rows,target=page){
+  if(target!=='deployment')return rows;
   return rows.flatMap(r=>{
     if(r.infrastructure)return [];
     const routes=Array.isArray(r.routes)?r.routes:[];
@@ -599,7 +599,7 @@ function tasks(){
 function heading(){
   $('envName').textContent=env||'全部资源';
   $('crumbTitle').textContent=$('title').textContent=pages[page];
-  const deps=serviceList(usable()),issues=deps.filter(warn);
+  const deps=serviceList(usable(),'deployment'),issues=deps.filter(warn);
   $('depCount').textContent=deps.length;
   const captions={
     deployment:[env,deps.filter(i=>i.state==='running').length+' 个服务运行中',new Set(deps.flatMap(i=>i.domains||[])).size+' 个域名'].filter(Boolean).join('   ·   '),
