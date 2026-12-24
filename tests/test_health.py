@@ -53,7 +53,8 @@ class Health(unittest.TestCase):
             with urllib.request.urlopen(self.base + path, timeout=5) as response:
                 return response.status, response.headers, response.read()
         except urllib.error.HTTPError as error:
-            return error.code, error.headers, error.read()
+            with error:
+                return error.code, error.headers, error.read()
 
     def body(self, path):
         status, _, payload = self.get(path)
