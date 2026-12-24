@@ -116,6 +116,44 @@ class IngressPlanning(unittest.TestCase):
             self.add()
         self.add(endpoint="web")
 
+    def test_gateway_compatibility_endpoint_metadata(self):
+        compat = dict(
+            self.web,
+            protocol="https",
+            tls_name="ois",
+            proxy_prefix="/webui",
+            body_limit=512 * 1024**2,
+            read_timeout=120,
+            send_timeout=3600,
+            redirect_to="/",
+            exact_redirect_to="/api/",
+            plain_fallback=True,
+        )
+        self.assertEqual(
+            validate_endpoints({"web": compat}, {"server": {}}), {"web": compat}
+        )
+        for edit in (
+            dict(tls_name="ois"),
+            dict(tls_name="OIS"),
+            dict(proxy_prefix="/"),
+            dict(proxy_prefix="/api/"),
+            dict(body_limit=0),
+            dict(read_timeout=-1),
+            dict(send_timeout=True),
+            dict(redirect_to="/api//"),
+            dict(exact_redirect_to="/.."),
+            dict(plain_fallback="on"),
+        ):
+            item = dict(compat)
+            item["protocol"] = "http"
+            item.update(edit)
+            with self.subTest(edit=edit), self.assertRaises(Refusal):
+                validate_endpoints({"web": item}, {"server": {}})
+        fallback = dict(compat)
+        fallback.pop("proxy_prefix")
+        with self.assertRaisesRegex(Refusal, "invalid_plain_fallback"):
+            validate_endpoints({"web": fallback}, {"server": {}})
+
     def test_host_canonicalization_and_segment_boundaries(self):
         self.assertEqual(domain("音乐.EXAMPLE.COM."), "xn--fjq180p.example.com")
         self.assertTrue(matches("*.example.com", self.host))

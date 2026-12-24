@@ -38,6 +38,20 @@ def _path(value):
     return value
 
 
+def _redirect(value):
+    require(
+        isinstance(value, str)
+        and (value == "/" or re.fullmatch(r"(?:/[A-Za-z0-9._~-]+)+/?", value)),
+        "invalid_redirect",
+    )
+    base = value[:-1] if value.endswith("/") and value != "/" else value
+    require(
+        not {".", ".."}.intersection(base.split("/")) and base == _path(base),
+        "invalid_redirect",
+    )
+    return value
+
+
 def _address(value):
     require(isinstance(value, str), "invalid_upstream")
     name, _, port = value.rpartition(":")
@@ -121,8 +135,35 @@ def _handler(route, config, pools):
         return ["return 404;"]
     access = route.get("access", "public")
     require(access in ("authenticated", "public"), "invalid_access")
+    redirect = route.get("redirect_to")
+    if redirect is not None:
+        require(access == "public" and redirect == _redirect(redirect), "invalid_redirect")
+        ref = route.get("ingress_id")
+        headers = []
+        if isinstance(ref, str) and re.fullmatch("ing-[a-f0-9]{24}", ref):
+            headers = [
+                "add_header X-Request-ID $request_id always;",
+                f"add_header X-Loom-Route {ref} always;",
+            ]
+        return [*headers, "return 308 " + redirect + ";"]
     if access == "authenticated":
         require(config.get("auth_file"), "auth_required")
+    body_limit = route.get("body_limit")
+    if body_limit is not None:
+        require(type(body_limit) is int and 0 < body_limit <= 5 * 1024**3,
+                "invalid_body_limit")
+    timeouts = {}
+    for name in ("read_timeout", "send_timeout"):
+        value = route.get(name)
+        if value is not None:
+            require(type(value) is int and 0 < value <= 86400, "invalid_timeout")
+            timeouts[name] = value
+    prefix = route.get("proxy_prefix")
+    if prefix is not None:
+        require(prefix != "/" and not prefix.endswith("/") and prefix == _path(prefix),
+                "invalid_proxy_prefix")
+    fallback = route.get("plain_fallback", False)
+    require(type(fallback) is bool, "invalid_plain_fallback")
     target = _pool(route, config, pools)
     lines = []
     ref = route.get("ingress_id")
@@ -168,8 +209,23 @@ def _handler(route, config, pools):
         "proxy_set_header Upgrade $loom_upgrade;",
         "proxy_set_header Connection $loom_connection;",
         "proxy_set_header X-Request-ID $request_id;",
-        f"proxy_pass {'https' if protocol == 'https' else 'http'}://{target};",
+        "proxy_pass {}://{}{}$uri$is_args$args;".format(
+            "https" if protocol == "https" else "http", target,
+            "" if prefix is None else prefix,
+        ),
     ])
+    for name, value in timeouts.items():
+        directive = "proxy_read_timeout" if name == "read_timeout" else "proxy_send_timeout"
+        lines.append(f"{directive} {value}s;")
+    if body_limit is not None:
+        lines.append(f"client_max_body_size {body_limit};")
+    if prefix is not None and fallback:
+        ref = digest([route["domain"], route["path"]])[:20]
+        lines.extend([
+            "proxy_intercept_errors on;",
+            f"error_page 404 405 = @plain_{ref};",
+            f"# loom-fallback {ref} {target}",
+        ])
     return lines
 
 
@@ -195,6 +251,43 @@ def _vhost(host, paths, config, pools, listener):
         lines.append("    location / { return 404; }")
     for path, route in sorted(paths.items()):
         body = _handler(route, config, pools)
+        access = route.get("access", "public")
+        exact_redirect = route.get("exact_redirect_to")
+        exact_body = None
+        if exact_redirect is not None:
+            require(
+                access == "public" and path != "/"
+                and exact_redirect == _redirect(exact_redirect),
+                "invalid_redirect",
+            )
+            ref = route.get("ingress_id")
+            exact_body = []
+            if isinstance(ref, str) and re.fullmatch("ing-[a-f0-9]{24}", ref):
+                exact_body.extend([
+                    "add_header X-Request-ID $request_id always;",
+                    f"add_header X-Loom-Route {ref} always;",
+                ])
+            exact_body.append("return 308 " + exact_redirect + ";")
+        fallback = []
+        marker = next(
+            (line for line in body if line.startswith("# loom-fallback ")), None
+        )
+        if marker:
+            ref, target = marker.split()[2:]
+            fallback.extend([
+                f"    location @plain_{ref} {{",
+                "        proxy_set_header Host $host;",
+                "        proxy_set_header X-Forwarded-Host $host;",
+                "        proxy_set_header X-Forwarded-Proto "
+                + config.get("forwarded_proto", "$scheme")
+                + ";",
+                "        proxy_set_header X-Forwarded-For $remote_addr;",
+                "        proxy_set_header X-Real-IP $remote_addr;",
+                '        proxy_set_header Forwarded "";',
+                '        proxy_set_header Connection "";',
+                f"        proxy_pass http://{target};",
+                "    }",
+            ])
         if any(line.startswith("proxy_pass ") for line in body):
             # Only ordinary reads may fail over on a transport error. Named
             # locations preserve the original URI and query. No redirects on
@@ -212,8 +305,12 @@ def _vhost(host, paths, config, pools, listener):
         locations = ["/"] if path == "/" else ["= " + path, "^~ " + path + "/"]
         for location in locations:
             lines.append(f"    location {location} {{")
-            lines.extend("        " + line for line in body)
+            lines.extend(
+                "        " + line
+                for line in (exact_body if exact_body and location.startswith("= ") else body)
+            )
             lines.append("    }")
+        lines.extend(fallback)
     lines.append("}")
     return lines
 
@@ -255,6 +352,15 @@ def render(routes, config):
     require("tls" not in config or isinstance(tls, dict) and tls, "certificate_missing")
     bind = _literal(config["bind"]) + ":" if "bind" in config else ""
     listener = f"listen {bind}{port}" + (" ssl" if tls else "")
+    unix = []
+    seen_unix = set()
+    for item in config.get("unix_listeners", []):
+        require(isinstance(item, dict), "invalid_unix_listener")
+        require(set(item) == {"path", "upstream"}, "invalid_unix_listener")
+        path = _path(item["path"])
+        require(path.startswith("/run/") and path not in seen_unix, "invalid_unix_listener")
+        seen_unix.add(path)
+        unix.append((path, _address(item["upstream"])))
     hosts = {}
     for route in routes:
         host = _domain(route["domain"], wildcard=True)
@@ -274,12 +380,14 @@ error_log stderr warn;
 events { worker_connections 2048; }
 http {
     server_tokens off;
+    absolute_redirect off;
     server_names_hash_bucket_size 512;
     map_hash_bucket_size 512;
     log_format loom '$request_id $host $status $upstream_addr $upstream_status';
     access_log /dev/stdout loom;
     proxy_http_version 1.1;
     proxy_read_timeout 3600s;
+    proxy_send_timeout 3600s;
     proxy_connect_timeout 5s;
     proxy_next_upstream off;
     proxy_buffering off;
@@ -296,8 +404,22 @@ http {
         "~^[^?]*/[.][.]?(?:/|[?]|$)" 1;
     }
 """
+    unix_servers = []
+    for path, target in sorted(unix):
+        unix_servers.extend([
+            "server {",
+            f"    listen unix:{path};",
+            "    access_log off;",
+            "    location / {",
+            '        proxy_set_header Connection "";',
+            f"        proxy_pass http://{target};",
+            "    }",
+            "}",
+        ])
     default = f"server {{ {listener} default_server; {default_tls}return 404; }}"
-    return prefix + "".join(f"    {line}\n" for line in [*pools, default, *servers]) + "}\n"
+    return prefix + "".join(
+        f"    {line}\n" for line in [*pools, default, *unix_servers, *servers]
+    ) + "}\n"
 
 
 def _directory(config):

@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 
 from providers import oic
 from sdk.contract import Refusal, compact, digest, label, loads, require
-from sdk.manifest import inside, manifest, sha, snapshot
+from sdk.manifest import inside, manifest, sha, snapshot, validate_endpoints
 
 
 def command(argv, timeout=120, stdin=None):
@@ -108,7 +108,12 @@ def resolve(site, project, revision):
         spec = dict(
             sequence=seq,
             compose=roll,
-            document={"maintenance": {"on_failure": "rollback"}},
+            document={
+                "maintenance": {"on_failure": "rollback"},
+                "endpoints": validate_endpoints(
+                    roll.get("endpoints", {}), {label(name): {} for name in seq}
+                ),
+            },
         )
     else:
         spec = manifest(root, project["manifest"], project["project"])

@@ -139,7 +139,20 @@ def _targets(site, dep, release, route, verify=False):
         pool = [members[k] for k in selected if k in members]
         require(pool, "no_backend_members")
         pools[name] = pool
-    return dict(route, upstreams=pools, protocol=shape["protocol"])
+    result = dict(route, upstreams=pools, protocol=shape["protocol"])
+    for key in (
+        "tls_name",
+        "proxy_prefix",
+        "body_limit",
+        "read_timeout",
+        "send_timeout",
+        "redirect_to",
+        "exact_redirect_to",
+        "plain_fallback",
+    ):
+        if key in shape:
+            result[key] = shape[key]
+    return result
 
 
 def _snapshot(db, site, dep, release, others, verify=False):

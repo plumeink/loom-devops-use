@@ -78,6 +78,48 @@ class GatewayContract(unittest.TestCase):
         with self.assertRaisesRegex(Refusal, "invalid_gateway_ip"):
             gateway.render([route()], {"resolver": "127.0.0.11;include"})
 
+    def test_compatibility_routing(self):
+        config = {
+            "resolver": "127.0.0.11",
+            "unix_listeners": [dict(path="/run/ra-link/ra.sock", upstream="ra:7331")],
+        }
+        conf = gateway.render([
+            route(path="/", upstreams={"default": ["ra:7331"]},
+                  proxy_prefix="/webui", plain_fallback=True),
+            route(path="/magpie", upstreams={"default": ["magpie:80"]},
+                  exact_redirect_to="/magpie/",
+                  body_limit=2 * 1024**2, read_timeout=120),
+            route(path="/old", upstreams={"default": ["ra:7331"]},
+                  redirect_to="/"),
+        ], config)
+        self.assertIn("listen unix:/run/ra-link/ra.sock;", conf)
+        self.assertIn("/webui$uri$is_args$args;", conf)
+        self.assertIn("error_page 404 405 = @plain_", conf)
+        self.assertIn("client_max_body_size 2097152;", conf)
+        self.assertIn("proxy_read_timeout 120s;", conf)
+        self.assertIn("return 308 /;", conf)
+        self.assertIn("location = /magpie {", conf)
+        self.assertIn("return 308 /magpie/;", conf)
+        self.assertEqual(gateway.render([
+            route(path="/old", upstreams={"default": ["ra:7331"]}, redirect_to="/"),
+            route(path="/magpie", upstreams={"default": ["magpie:80"]},
+                  exact_redirect_to="/magpie/",
+                  body_limit=2 * 1024**2, read_timeout=120),
+            route(path="/", upstreams={"default": ["ra:7331"]},
+                  proxy_prefix="/webui", plain_fallback=True),
+        ], config), conf)
+        for change in (
+            {"plain_fallback": "yes"},
+            {"proxy_prefix": "/"},
+            {"body_limit": 0},
+            {"read_timeout": 0},
+            {"redirect_to": "/.."},
+            {"exact_redirect_to": "/.."},
+            {"exact_redirect_to": "/magpie//"},
+        ):
+            with self.subTest(change=change), self.assertRaises(Refusal):
+                gateway.render([route(**change)], {})
+
 
 class Activation(unittest.TestCase):
     def setUp(self):
