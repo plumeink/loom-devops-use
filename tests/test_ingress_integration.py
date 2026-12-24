@@ -205,6 +205,22 @@ class IngressIntegration(unittest.TestCase):
         self.assertEqual(self.active.read_bytes(), previous)
         self.assertEqual(len(self.db.all("deployment")), 1)
 
+    def test_infrastructure_owner_is_not_a_managed_service(self):
+        self.start()
+        policy = self.trial.site["environments"]["team"]["ingress"]["projects"]["demo"]
+        policy["infrastructure"] = True
+        policy["display_name"] = "Site Ingress"
+        self.trial.write()
+        blocked = self.preflight("change_runtime", **self.target, intent="stop")
+        self.assertEqual(blocked["code"], "infrastructure_managed")
+        allowed = self.preflight(
+            "set_ingress", **self.target, add=[dict(domain=self.alias)]
+        )
+        self.assertEqual(allowed["state"], "ready")
+        item = self.matches(self.host)[0]
+        self.assertTrue(item["infrastructure"])
+        self.assertEqual(item["name"], "Site Ingress")
+
     def test_public_probe_retry_survives_restart_without_redeploy(self):
         from manager.routing import reconcile
 

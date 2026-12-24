@@ -199,6 +199,15 @@ def discover(db, site, grant, args):
                     item[k] = data[k]
             if data.get("removed") or not grant.sees(item):
                 continue
+            if kind == "deployment" and ingress.infrastructure(site, data):
+                item["infrastructure"] = True
+                display = (
+                    site["environments"][data["environment"]]["ingress"]["projects"]
+                    .get(data["project"], {})
+                    .get("display_name")
+                )
+                if display:
+                    item["name"] = display
             if any(
                 item.get(k, args[k]) != args[k]
                 for k in ("project", "environment")
@@ -373,6 +382,15 @@ def query(db, site, grant, action, args):
             }
         )
     if kind == "deployment":
+        if ingress.infrastructure(site, answer):
+            answer["infrastructure"] = True
+            display = (
+                site["environments"][answer["environment"]]["ingress"]["projects"]
+                .get(answer["project"], {})
+                .get("display_name")
+            )
+            if display:
+                answer["name"] = display
         services = compose_services(db, answer)
         if services:
             answer["services"] = services

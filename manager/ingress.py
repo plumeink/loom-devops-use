@@ -233,6 +233,19 @@ def _service(project, endpoints, endpoint):
     return service
 
 
+def infrastructure(site, dep):
+    """Whether a deployment only owns shared ingress configuration."""
+    return (
+        site.get("environments", {})
+        .get(dep.get("environment"), {})
+        .get("ingress", {})
+        .get("projects", {})
+        .get(dep.get("project"), {})
+        .get("infrastructure")
+        is True
+    )
+
+
 def _route(site, dep, project, endpoints, item, grant, existing=None):
     host = domain(item["domain"])
     require(_scope(project.get("domains", []), host), "domain_denied")

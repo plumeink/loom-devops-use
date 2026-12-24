@@ -162,6 +162,7 @@ function nameOf(row){return row.name||row[row.kind]||row.deployment||'—'}
 function serviceList(rows){
   if(page!=='deployment')return rows;
   return rows.flatMap(r=>{
+    if(r.infrastructure)return [];
     const routes=Array.isArray(r.routes)?r.routes:[];
     if(routes.length){
       const group=r.project||nameOf(r), names=Array.isArray(r.services)?r.services:[];
@@ -324,6 +325,7 @@ function install(index){
 }
 function inScope(row){return !env||!row.environment||row.environment===env||row.kind==='environment'}
 const scopedDeployments=()=>catalog.filter(i=>i.kind==='deployment'&&inScope(i));
+const businessDeployments=()=>scopedDeployments().filter(i=>!i.infrastructure);
 function current(el,active){
   if(active)el.setAttribute('aria-current','page');
   else el.removeAttribute('aria-current');
@@ -339,7 +341,7 @@ const repoName=url=>url.replace(/^https:\/\/github\.com\//i,'').replace(/\/$/,''
 const capacityText=p=>'已用 '+p.used+' / '+p.capacity;
 const poolStatus=p=>p.offline?'离线':p.paused?'已暂停':p.used>=p.capacity||p.remaining===0?'容量已满':'可部署';
 const can=a=>!choices.actions||choices.actions.includes(a);
-const usable=()=>scopedDeployments().filter(d=>d.state!=='removed');
+const usable=()=>businessDeployments().filter(d=>d.state!=='removed');
 const placements=project=>(choices.slots||[]).filter(s=>s.environment===env&&(!project||s.project===project));
 const sourceFor=project=>choices.sources?.find(s=>s.project===project&&s.registered);
 const assignedProjects=()=>projectRows().filter(r=>!githubProject(r.project)||placements(r.project).length);
@@ -742,7 +744,7 @@ function catalogRow(r){
       github&&buildKind(github.kind),usable().filter(x=>x.project===r.project).length+' 个服务'];
     action=github?'查看项目':'查看版本';
   }else if(r.kind==='environment'){
-    const services=catalog.filter(d=>d.kind==='deployment'&&d.environment===r.environment&&d.state!=='removed')
+    const services=catalog.filter(d=>d.kind==='deployment'&&d.environment===r.environment&&d.state!=='removed'&&!d.infrastructure)
       .reduce((n,d)=>n+(d.services?.length?d.services.length+1:1),0);
     labels=[r.environment===env&&'当前环境',pool?.purpose,
       pool?(pool.base?'基础环境':'来自 '+pool.host):services+' 个服务'];
@@ -940,10 +942,11 @@ $('next').onclick=safe(()=>activity(revision,true));
 // One resource owns a drawer. A generation invalidates late responses after a tab or target change.
 function drawer(row){
   panel++;resource=row;target=targetOf(row);detail={};edit=null;job=null;
+  const infrastructure=!!row.infrastructure;
   $('summary').textContent=nameOf(row);$('kind').textContent=kinds[row.kind];
   $('resourceIcon').replaceChildren(mark(row));
-  $('health').hidden=$('health').disabled=!target.deployment||!can('healthcheck');
-  $('updates').hidden=$('updates').disabled=!target.deployment||!can('check_updates');
+  $('health').hidden=$('health').disabled=infrastructure||!target.deployment||!can('healthcheck');
+  $('updates').hidden=$('updates').disabled=infrastructure||!target.deployment||!can('check_updates');
   $('updates').textContent=githubProject(row.project)?'检查站点版本':'检查更新';
   $('history').hidden=!can('history');
   $('change').querySelector('span').textContent=githubProject(row.project)?(target.deployment?'从 GitHub 更新':'从 GitHub 部署'):
@@ -951,7 +954,7 @@ function drawer(row){
   $('status').disabled=$('history').disabled=false;
   $('networkTab').hidden=$('networkTab').disabled=!!target.project;
   $('drawer').querySelector('.raw').open=false;
-  $('change').disabled=true;
+  $('change').disabled=true;$('change').hidden=infrastructure;
   $('network').hidden=true;$('progress').hidden=true;
   for(const key of ['details','record','result','routes'])$(key).replaceChildren();
   if(!$('drawer').open)$('drawer').showModal();
@@ -962,7 +965,7 @@ function switchTab(tab){
   $('progress').hidden=$('progress').disabled=true;
   $('network').hidden=tab!=='networkTab';
   $('drawer').querySelector('footer').hidden=tab!=='status'&&tab!=='healthcheck'&&tab!=='check_updates';
-  $('change').hidden=tab!=='status';
+  $('change').hidden=tab!=='status'||!!resource.infrastructure;
   $('drawer').querySelector('.scroll').scrollTop=0;
   $('drawer').querySelector('.raw').open=false;
 }
@@ -985,6 +988,20 @@ function summary(d){
   const root=$('details');
   const github=githubProject(d.project);
   if(target.deployment){
+    if(resource.infrastructure){
+      root.append(node('p','lead','站点入口是共享网关的路由归属，不是业务服务。每条路由的 service 字段指向实际服务。'));
+      const links=node('div','links');
+      for(const r of routesFor(d)){
+        const url=urlFor(d,r);
+        links.append(node('div','line',url?link(url,r.domain+r.path):node('span','',r.domain+r.path),
+          badge(r.service||r.endpoint||'未分配服务','')));
+      }
+      if(links.childElementCount)root.append(valueBox('路由与服务归属',links));
+      const refs=node('details','extra',node('summary','','技术标识'));
+      refs.append(node('div','idLine',node('small','','入口归属 ID'),node('code','grow',d.deployment),copy(d.deployment)));
+      root.append(refs);
+      return;
+    }
     const buttons=node('div','line service-tools');
     if(d.state!=='removed'){
       buttons.append(button('启停与副本',()=>editor('change_runtime')),
