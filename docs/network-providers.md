@@ -100,6 +100,7 @@
           "music": {
             "domains": ["music.apps.example.com"],
             "endpoints": ["web"],
+            "endpoint_services": {"web": "music"},
             "default_access": "public",
             "groups": {"default": ["blue", "green"], "blue": ["blue"], "green": ["green"]},
             "probe": {"path": "/", "contains": "Music"}
@@ -122,6 +123,8 @@ Docker 副本模式每个受管单元对应一个 HTTP、HTTPS 或 WebSocket 端
 发布时附上 `"ingress":[{"domain":"music.apps.example.com"}]`。管理器从 [manifest](spec/reference/ingress.md#endpoint) 读取唯一或默认端点。后续可在管理台用域名反查，使用 `set_ingress` 调整别名、路径或分流。[调用示例](spec/reference/ingress.md#change)中的所有改动都要预检。同一网关的变更串行执行。先通过探针再纳入副本，更新共享网关时检查其他部署配置未漂移。
 
 本地发布成功并不保证公网可用。以 `status` 的 `routes` 和 `public_checks` 读取最新观测，`get_operation` 保留当时的结果。已启动 FRPC 的持续重连与业务代理都不依赖后台查询。管理器运行时约每 15 秒重试未就绪的地址，已验证的地址约每 3 分钟重验。仅通过验证的域名有 URL。站点探针验证 DNS 和各节点的 TLS，再用相同域名与指定地址发送业务 GET，核对网关注入的 `X-Loom-Route`、状态码及配置的响应标记。认证入口须先验证匿名请求返回 401，再使用站点 `probe.authorization_file` 中的 Basic 认证头验证业务。密钥文件只对站点开放，禁止放入项目或请求参数。
+
+每条路由由站点派生 `service`。网关配置用 `# loom-service` 标记、`$loom_service` 访问日志和内部 `X-Loom-Service` 头记录它；DNS 计划、命令适配器的 `desired` 和业务探针回执携带共享记录关联的服务清单。探针会先核对这份清单，发现漂移时在发起公网请求前阻塞。
 
 ## 管理 DNS
 
@@ -152,7 +155,7 @@ Docker 副本模式每个受管单元对应一个 HTTP、HTTPS 或 WebSocket 端
 
 DNS、证书或线路条目都可使用 `kind: command`。在管理员配置中指定固定 `argv` 列表，按需用 `env` 列出额外环境变量名，线路仍需 `purpose: business`。执行器不拼装 shell 字符串，不向脚本转发管理数据库地址。默认超时 30 秒，最长 180 秒。
 
-脚本读取标准输入的一份 JSON。字段包括 `action`、`kind`、`ref`、`host`、`desired`。线路的 `host` 为空，证书与线路要求 `{"state":"ready"}`。DNS 的 `desired` 包含 `edges` 和 `strategy`，空节点列表表示撤销本条受管记录。脚本用引用查找自己的详细配置和历史快照。
+脚本读取标准输入的一份 JSON。字段包括 `action`、`kind`、`ref`、`host`、`desired`。线路的 `host` 为空，证书与线路要求 `{"state":"ready"}`。DNS 的 `desired` 包含 `edges`、`strategy` 和 `services`，空节点列表表示撤销本条受管记录。脚本用引用查找自己的详细配置和历史快照。
 
 | 操作 | 脚本职责 |
 | --- | --- |

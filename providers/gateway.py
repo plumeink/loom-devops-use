@@ -76,10 +76,22 @@ def _literal(value):
     return f"[{ip}]" if ip.version == 6 else str(ip)
 
 
+def _service(value):
+    require(
+        isinstance(value, str)
+        and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.@-]{0,126}", value),
+        "invalid_service",
+    )
+    return value
+
+
 def _pool(route, config, pools):
     # split_clients chooses a release group. Balance only within that group.
     # Never expand a missing slot to the default pool.
     key = "pool_" + digest([route["domain"], route["path"]])[:20]
+    service = route.get("service")
+    if service is not None:
+        service = _service(service)
     bindings = route.get("backends", [{"group": "default", "weight": 100}])
     members = route.get("upstreams", {})
     require(isinstance(members, dict) and isinstance(bindings, list) and bindings, "invalid_backends")
@@ -110,6 +122,8 @@ def _pool(route, config, pools):
         if servers:
             pool = f"{key}_{i}"
             pools.append(f"upstream {pool} {{")
+            if service is not None:
+                pools.append(f"    # loom-service {service}")
             if dynamic:
                 # Nginx 1.27.3+ can track a recreated Docker service by name.
                 pools.append(f"    zone {pool} 64k;")
@@ -132,7 +146,15 @@ def _pool(route, config, pools):
 
 def _handler(route, config, pools):
     if route.get("deny"):
-        return ["return 404;"]
+        return [
+            *(["# loom-service " + route["service"]] if "service" in route else []),
+            *(
+                ['set $loom_service "%s";' % route["service"]]
+                if "service" in route
+                else []
+            ),
+            "return 404;",
+        ]
     access = route.get("access", "public")
     require(access in ("authenticated", "public"), "invalid_access")
     redirect = route.get("redirect_to")
@@ -140,11 +162,14 @@ def _handler(route, config, pools):
         require(access == "public" and redirect == _redirect(redirect), "invalid_redirect")
         ref = route.get("ingress_id")
         headers = []
+        if "service" in route:
+            headers.append("# loom-service " + route["service"])
+            headers.append('set $loom_service "%s";' % route["service"])
         if isinstance(ref, str) and re.fullmatch("ing-[a-f0-9]{24}", ref):
-            headers = [
+            headers.extend([
                 "add_header X-Request-ID $request_id always;",
                 f"add_header X-Loom-Route {ref} always;",
-            ]
+            ])
         return [*headers, "return 308 " + redirect + ";"]
     if access == "authenticated":
         require(config.get("auth_file"), "auth_required")
@@ -173,6 +198,12 @@ def _handler(route, config, pools):
     )
     target = _pool(route, config, pools)
     lines = []
+    if "service" in route:
+        lines.extend([
+            f"# loom-service {route['service']}",
+            f'set $loom_service "{route["service"]}";',
+            f"proxy_set_header X-Loom-Service {route['service']};",
+        ])
     ref = route.get("ingress_id")
     if isinstance(ref, str) and re.fullmatch("ing-[a-f0-9]{24}", ref):
         lines.extend([
@@ -236,6 +267,10 @@ def _handler(route, config, pools):
     return lines
 
 
+def _services(routes):
+    return sorted(route.get("service") for route in routes if route.get("service"))
+
+
 def _vhost(host, paths, config, pools, listener):
     # Native Nginx wildcard names span multiple labels. Restrict ours to one.
     name = host
@@ -282,6 +317,9 @@ def _vhost(host, paths, config, pools, listener):
                     "add_header X-Request-ID $request_id always;",
                     f"add_header X-Loom-Route {ref} always;",
                 ])
+            if "service" in route:
+                exact_body.insert(0, "# loom-service " + route["service"])
+                exact_body.insert(1, 'set $loom_service "%s";' % route["service"])
             exact_body.append("return 308 " + exact_redirect + ";")
         fallback = []
         marker = next(
@@ -291,6 +329,21 @@ def _vhost(host, paths, config, pools, listener):
             ref, target = marker.split()[2:]
             fallback.extend([
                 f"    location @plain_{ref} {{",
+                *(
+                    ["        # loom-service " + route["service"]]
+                    if "service" in route
+                    else []
+                ),
+                *(
+                    ['        set $loom_service "%s";' % route["service"]]
+                    if "service" in route
+                    else []
+                ),
+                *(
+                    [f"        proxy_set_header X-Loom-Service {route['service']};"]
+                    if "service" in route
+                    else []
+                ),
                 "        proxy_set_header Host $host;",
                 "        proxy_set_header X-Forwarded-Host $host;",
                 "        proxy_set_header X-Forwarded-Proto "
@@ -403,6 +456,8 @@ def render(routes, config):
         unix.append((path, _address(item["upstream"])))
     hosts = {}
     for route in routes:
+        if "service" in route:
+            _service(route["service"])
         host = _domain(route["domain"], wildcard=True)
         path = _path(route.get("path", "/"))
         paths = hosts.setdefault(host, {})
@@ -413,6 +468,7 @@ def render(routes, config):
         servers.extend(_vhost(host, paths, config, pools, listener))
     if "ask_host" in config:
         servers.extend(_issuer(hosts, config, pools, listener))
+    service_log = "$loom_service " if _services(routes) else ""
     default_tls = "ssl_reject_handshake on; " if tls else ""
     prefix = HEADER + r"""worker_processes 1;
 pid """ + pid_file + r""";
@@ -423,7 +479,7 @@ http {
     absolute_redirect off;
     server_names_hash_bucket_size 512;
     map_hash_bucket_size 512;
-    log_format loom '$request_id $host $status $upstream_addr $upstream_status';
+    log_format loom '$request_id $host """ + service_log + r"""$status $upstream_addr $upstream_status';
     access_log """ + access_log + r""" loom;
     proxy_http_version 1.1;
     proxy_read_timeout 3600s;

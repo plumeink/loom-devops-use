@@ -53,6 +53,7 @@ class IngressIntegration(unittest.TestCase):
         policy = dict(
             domains=["*.apps.example.com", "*.example.net"],
             endpoints=["web"],
+            endpoint_services={"web": "polaris-music"},
             default_access="public",
             probe=dict(contains="music"),
         )
@@ -121,6 +122,7 @@ class IngressIntegration(unittest.TestCase):
     def test_publish_alias_stop_upgrade_and_withdraw(self):
         available = self.ask("status", dict(target=dict(environment="team")))
         self.assertIn("bj", available["network"]["edges"])
+        self.assertEqual(available["network"]["services"], ["web → polaris-music"])
         baseline = self.active.read_bytes()
         plan = self.preflight("publish", **self.publish)
         self.assertEqual(plan["state"], "ready", plan)
@@ -132,6 +134,19 @@ class IngressIntegration(unittest.TestCase):
         self.assertEqual(initial["ingress_status"], "verified")
         self.assertEqual(initial["public_checks"][0]["business"], "passed")
         self.assertEqual(initial["ingress"][0]["endpoint"], "web")
+        self.assertEqual(initial["ingress"][0]["service"], "polaris-music")
+        self.assertEqual(initial["routes"][0]["service"], "polaris-music")
+        self.assertEqual(initial["public_checks"][0]["services"], ["polaris-music"])
+        self.assertEqual(
+            initial["public_checks"][0]["requests"][0]["service"], "polaris-music"
+        )
+        self.assertEqual(
+            self.matches(self.host)[0]["route_services"], ["polaris-music"]
+        )
+        active = self.active.read_text()
+        self.assertIn("# loom-service polaris-music", active)
+        self.assertIn("$loom_service", active)
+        self.assertIn("proxy_set_header X-Loom-Service polaris-music;", active)
         self.assertEqual(
             self.matches(self.host)[0]["deployment"], self.target["deployment"]
         )

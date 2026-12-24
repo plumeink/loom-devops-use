@@ -162,6 +162,17 @@ function nameOf(row){return row.name||row[row.kind]||row.deployment||'—'}
 function serviceList(rows){
   if(page!=='deployment')return rows;
   return rows.flatMap(r=>{
+    const routes=Array.isArray(r.routes)?r.routes:[];
+    if(routes.length){
+      const group=r.project||nameOf(r), names=Array.isArray(r.services)?r.services:[];
+      const services=[...new Set([...routes.map(i=>i.service),...names])];
+      return [{...r,name:group,service_group:group},
+        ...services.map(service=>{
+          const assigned=routes.filter(i=>i.service===service);
+          const domains=[...new Set(assigned.map(i=>i.domain))];
+          return {...r,name:service,service,service_group:group,domains};
+        })];
+    }
     const names=Array.isArray(r.services)?r.services:[];
     if(!names.length)return [r];
     const group=r.project||nameOf(r);
@@ -1218,7 +1229,7 @@ function withdrawal(route){return {ingress_id:route.ingress_id,fallback:'deny'}}
 function evidence(c){
   const labels={passed:'通过',pending:'待验证',not_checked:'未检查',true:'通过',false:'未通过'};
   const check=(title,value)=>value==null?'':title+' '+(labels[value]||value);
-  return [c.edge,c.sample!==c.domain&&c.sample,check('DNS',c.dns),check('TLS',c.tls),check('业务',c.business),errorText[c.code]||c.code].filter(Boolean).join(' · ');
+  return [c.edge,c.sample!==c.domain&&c.sample,check('DNS',c.dns),check('TLS',c.tls),c.services?.length&&('服务 '+(Array.isArray(c.services)?c.services.join('、'):c.services)),check('业务',c.business),errorText[c.code]||c.code].filter(Boolean).join(' · ');
 }
 function showNetwork(d){
   $('network').hidden=false;$('routes').replaceChildren();
@@ -1232,7 +1243,7 @@ function showNetwork(d){
       if(r.deny){row.append(node('p','','已保留拒绝规则'));$('routes').append(row);continue}
       const groups=r.backends.map(b=>b.group+' '+b.weight+'%').join(' / ');
       const strategy=({failover:'主备',single:'单节点',active_active:'多节点'})[r.strategy]||r.strategy;
-      row.append(pairs({'内部端点':r.endpoint,'访问':r.access==='authenticated'?'需要认证':'公开','节点':strategy+' · '+r.edges.join(' / '),'分流':groups,'穿透线路':p?.tunnels,'转发目标':p?.members}));
+      row.append(pairs({'指定服务':r.service,'内部端点':r.endpoint,'访问':r.access==='authenticated'?'需要认证':'公开','节点':strategy+' · '+r.edges.join(' / '),'分流':groups,'穿透线路':p?.tunnels,'转发目标':p?.members}));
       const checks=(d.public_checks||[]).filter(c=>c.domain===r.domain&&(!c.path||c.path===r.path));
       for(const c of checks)row.append(node('p','evidence',evidence(c)));
       row.append(node('div','line',button('添加别名',()=>editRoute(r)),button('更换域名',()=>editRoute(r,true)),button('解绑',()=>routeDraft({remove:[withdrawal(r)]}),'text danger')));
@@ -1240,7 +1251,7 @@ function showNetwork(d){
     }
   }else{
     $('networkIntro').textContent=d.network?'当前环境获准使用的网络资源':'暂无可见的网络资源';
-    for(const [k,t] of Object.entries({zones:'域名区域',edges:'公网节点',tunnels:'穿透线路',endpoints:'服务端点'})){
+    for(const [k,t] of Object.entries({zones:'域名区域',edges:'公网节点',tunnels:'穿透线路',endpoints:'服务端点',services:'服务分配'})){
       const values=d.network?.[k]||[];
       if(values.length)$('routes').append(valueBox(t,node('div','line',...values.map(v=>node('span','tag',v)))));
     }

@@ -72,10 +72,12 @@ def validate_endpoints(endpoints, units):
         fields(
             item,
             "unit protocol port health",
-            "default tls_name proxy_prefix body_limit read_timeout send_timeout "
+            "default service tls_name proxy_prefix body_limit read_timeout send_timeout "
             "redirect_to exact_redirect_to plain_fallback exact_only prefix_only",
         )
         require(label(item["unit"]) in units, "unknown_endpoint_unit")
+        if "service" in item:
+            label(item["service"])
         require(item["protocol"] in ("http", "https", "websocket"), "invalid_protocol")
         require(
             type(item["port"]) is int and 1 <= item["port"] <= 65535, "invalid_port"
@@ -217,6 +219,20 @@ def _backends(project, values):
     return [dict(item) for item in values]
 
 
+def _service(project, endpoints, endpoint):
+    """Resolve the operator-assigned logical service for a declared endpoint."""
+    mapping = project.get("endpoint_services", {})
+    require(type(mapping) is dict, "invalid_endpoint_service")
+    approved = _names(project.get("endpoints", []))
+    for name, service in mapping.items():
+        require(name in endpoints, "unknown_endpoint")
+        require(name in approved, "unknown_endpoint")
+        label(service)
+    service = mapping.get(endpoint) or endpoints[endpoint].get("service") or endpoint
+    label(service)
+    return service
+
+
 def _route(site, dep, project, endpoints, item, grant, existing=None):
     host = domain(item["domain"])
     require(_scope(project.get("domains", []), host), "domain_denied")
@@ -261,6 +277,7 @@ def _route(site, dep, project, endpoints, item, grant, existing=None):
         domain=host,
         path=prefix,
         endpoint=endpoint,
+        service=_service(project, endpoints, endpoint),
         access=access,
         edges=edges,
         strategy=strategy,

@@ -172,7 +172,7 @@ def _dns_write(conf, step, current, desired):
         raise Refusal("outcome_unknown") from None
 
 
-def _managed_dns(conf, ref, host, zone, edges, strategy, old):
+def _managed_dns(conf, ref, host, zone, edges, strategy, old, services):
     require(
         conf.get("kind") == "cloudflare" and (not edges or strategy != "failover"),
         "missing_capability",
@@ -209,7 +209,10 @@ def _managed_dns(conf, ref, host, zone, edges, strategy, old):
         ):
             return None
     require(old or not previous, "domain_conflict")
-    return dict(kind="dns", ref=ref, host=host, zone=zone, before=previous, desired=targets)
+    return dict(
+        kind="dns", ref=ref, host=host, zone=zone, before=previous,
+        desired=targets, services=services,
+    )
 
 
 def _adapter(conf, action, step, **options):
@@ -465,6 +468,11 @@ def plan(site, before, after, domains=None):
             else:
                 require(mode == "external", "unknown_network_provider")
         edges = [net["edges"][ref] for ref in refs]
+        services = sorted({
+            value
+            for r in current
+            if (value := r.get("service", r.get("endpoint"))) is not None
+        })
         dns = zone.get("provider", "external")
         if current and policy == "failover" and dns == "external":
             require(zone.get("failover") is True, "missing_capability")
@@ -472,17 +480,26 @@ def plan(site, before, after, domains=None):
             conf = _resource(net, "dns", dns)
             if conf.get("kind") == "command":
                 step = dict(
-                    kind="dns", ref=dns, host=host, desired=dict(edges=refs, strategy=policy)
+                    kind="dns", ref=dns, host=host,
+                    desired=dict(edges=refs, strategy=policy, services=services),
+                    services=services,
                 )
                 rev, change = _adapter(conf, "check", step)
                 if change:
                     result["commit"].append(dict(step, before=rev))
             else:
-                step = _managed_dns(conf, dns, host, zone["name"], edges, policy, previous)
+                step = _managed_dns(
+                    conf, dns, host, zone["name"], edges, policy, previous, services
+                )
                 if step:
                     result["commit"].append(step)
         if current:
-            result["checks"].append(dict(domain=host, edges=refs, strategy=policy))
+            result["checks"].append(dict(
+                domain=host,
+                edges=refs,
+                strategy=policy,
+                services=services,
+            ))
     for step in result["prepare"] + result["commit"]:
         step["config"] = digest(_resource(net, step["kind"], step["ref"]))
     return result
@@ -614,7 +631,10 @@ def verify(site, plan, domains=None):
                 "dns_not_ready",
             )
         for ref in refs:
-            row = dict(domain=host, sample=sample, edge=ref, dns="not_checked", tls="not_checked")
+            row = dict(
+                domain=host, sample=sample, edge=ref, dns="not_checked",
+                tls="not_checked", services=check.get("services", []),
+            )
             if test and expected[ref]:
                 edge = net["edges"][ref]
                 receipt = _wait(

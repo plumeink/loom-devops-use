@@ -215,6 +215,8 @@ def discover(db, site, grant, args):
                 routes = routing.paths(site, data)
                 item.update(
                     domains=sorted(hosts),
+                    routes=routes,
+                    route_services=sorted({r["service"] for r in routes}),
                     ingress_status=data.get("ingress_status"),
                     edges=sorted({e for r in routes for e in r["edges"]}),
                     tunnels=sorted({t for r in routes for t in r["tunnels"]}),
@@ -396,7 +398,13 @@ def compose_services(db, deployment):
     release = db.get("release", deployment.get("release_id"), False)
     if not isinstance(release, dict) or not isinstance(release.get("spec"), dict):
         return []
-    return [step["service"] for step in release["spec"]["compose"]["steps"]]
+    compose = release["spec"].get("compose")
+    if not isinstance(compose, dict):
+        return []
+    steps = compose.get("steps")
+    if not isinstance(steps, list):
+        return []
+    return [step["service"] for step in steps if isinstance(step, dict) and "service" in step]
 
 
 def call(db, actor, action, args, request=None):

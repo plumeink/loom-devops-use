@@ -222,6 +222,7 @@ class IngressPlanning(unittest.TestCase):
                     path="/",
                     edges=["bj"],
                     endpoint="web",
+                    service="web",
                     access="public",
                     strategy="single",
                     backends=[dict(group="default", weight=100)],
@@ -241,6 +242,37 @@ class IngressPlanning(unittest.TestCase):
         self.endpoints.pop("web")
         with self.assertRaisesRegex(Refusal, "unknown_endpoint"):
             self.plan()
+
+    def test_service_assignment_is_site_owned_and_unforgeable(self):
+        route = self.plan(add=[dict(domain=self.host)])["ingress"][0]
+        self.assertEqual(route["service"], "web")
+        self.web["service"] = "release-service"
+        route = self.plan(add=[dict(domain=self.host)])["ingress"][0]
+        self.assertEqual(route["service"], "release-service")
+        self.project["endpoint_services"] = {"web": "polaris-ra"}
+        route = self.plan(add=[dict(domain=self.host)])["ingress"][0]
+        self.assertEqual(route["service"], "polaris-ra")
+        with self.assertRaisesRegex(Refusal, "invalid_fields"):
+            self.plan(add=[dict(domain=self.host, service="caller-service")])
+        self.apply(add=[dict(domain=self.host)])
+        with self.assertRaisesRegex(Refusal, "invalid_fields"):
+            self.plan(expected_revision=1, update=[
+                dict(ingress_id=route["ingress_id"], service="other")
+            ])
+        for mapping in (
+            [],
+            {"admin": "service"},
+            {"other": "service"},
+            {"web": ""},
+            {"web": 7},
+        ):
+            with self.subTest(mapping=mapping), self.assertRaises(Refusal):
+                self.project["endpoint_services"] = mapping
+                self.plan()
+        self.project["endpoint_services"] = {"web": "renamed"}
+        changed = self.plan()
+        self.assertTrue(changed["changed"])
+        self.assertEqual(changed["ingress"][0]["service"], "renamed")
 
     def test_actor_and_environment_permissions_intersect(self):
         for key in ("actions", "domains", "edges", "endpoints", "deployments"):

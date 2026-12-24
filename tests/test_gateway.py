@@ -135,6 +135,29 @@ class GatewayContract(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(Refusal):
                 gateway.render([route(**change)], {})
 
+    def test_service_assignment_is_present_in_gateway_evidence(self):
+        conf = gateway.render([
+            route(service="polaris-ra", upstreams={"default": ["ra:80"]}),
+            route(path="/old", redirect_to="/", service="redirect-service",
+                  ingress_id="ing-" + "1" * 24),
+            route(path="/private", deny=True, service="hidden"),
+        ], {})
+        self.assertIn("log_format loom '$request_id $host $loom_service ", conf)
+        self.assertIn("# loom-service polaris-ra", conf)
+        self.assertIn('set $loom_service "polaris-ra";', conf)
+        self.assertIn("proxy_set_header X-Loom-Service polaris-ra;", conf)
+        self.assertIn("# loom-service redirect-service", conf)
+        self.assertIn('set $loom_service "redirect-service";', conf)
+        self.assertIn("add_header X-Loom-Route ing-" + "1" * 24 + " always;", conf)
+        self.assertIn("# loom-service hidden", conf)
+        self.assertIn('set $loom_service "hidden";', conf)
+        for value in ("", ".hidden", "a;b", "a b", 7):
+            with self.subTest(value=value), self.assertRaises(Refusal):
+                gateway.render([route(service=value)], {})
+        legacy = gateway.render([route()], {})
+        self.assertNotIn("$loom_service", legacy)
+        self.assertNotIn("loom-service", legacy)
+
 
 class Activation(unittest.TestCase):
     def setUp(self):
