@@ -206,10 +206,11 @@ class LocalOIC(unittest.TestCase):
             self.action()
         self.assertEqual(self.effects, [])
 
-    def test_accepts_legacy_instance_identity(self):
+    def test_rejects_legacy_status_identity(self):
         self.status_identity = "instance_ref"
-        self.action()
-        self.assertEqual(self.effects, ["install", "run"])
+        with self.assertRaisesRegex(Refusal, "provider_offline"):
+            self.action()
+        self.assertEqual(self.effects, [])
 
     def test_instance_name_must_be_free_before_install(self):
         self.row = dict(instance_id="reader", package="other", autostart=False)
