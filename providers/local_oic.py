@@ -182,8 +182,7 @@ def _reconcile(conf, intent, package, digest):
         return _cli(local, *args, **kwargs)
 
     status = call("status")
-    identity = status.get("instance_ref", status.get("service"))
-    require(status.get("running") and identity == "oic", "provider_offline")
+    require(status.get("running") and status.get("service") == "oic", "provider_offline")
     host = status.get("status")
     require(isinstance(host, dict)
             and host.get("host_id") == local["host"]
