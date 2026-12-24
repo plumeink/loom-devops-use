@@ -198,24 +198,26 @@ class Supervision(unittest.TestCase):
             observe.assert_called_once()
 
     def test_session_and_member_are_narrow(self):
-        slot = dict(member="one.echo", toolset="one", granted=True)
+        choice = dict(ref="one", actions=["echo"])
+        slot = dict(member="one.echo", choice=choice, model_name="echo_use_echo", granted=True)
         agent = dict(
-            id="a", grants=dict(tools=["one.echo"]), tools=[dict(tool="one.echo")]
+            id="a", grants={}, tools=[], allowed_selection=[choice]
         )
         self.config["ra"] = dict(agent="a", owner="qa")
         with (
             patch.object(ra, "agent", return_value=agent),
             patch.object(ra, "api") as api,
         ):
-            agent["grants"]["tools"].append("other")
+            agent["allowed_selection"].append(dict(ref="other"))
             with self.assertRaisesRegex(Refusal, "isolated_agent_required"):
                 ra.start_check({}, slot, self.config)
             api.assert_not_called()
-            agent["grants"]["tools"].pop()
+            agent["allowed_selection"].pop()
             api.side_effect = [
                 dict(id="old"),
-                dict(id="old", agent_id="a", services=["other"]),
+                dict(id="old", agent_id="a", selection=[dict(ref="other")]),
             ]
             with self.assertRaisesRegex(Refusal, "different_verification_scope"):
                 ra.start_check({}, slot, self.config)
             self.assertEqual(api.call_count, 2)
+            self.assertEqual(api.call_args_list[0].args[2], dict(agent_id="a", selection=[choice]))

@@ -1,4 +1,4 @@
-"""No Docker access. Map a trusted OIC identity and exact Service to a site grant."""
+"""No Docker access. Map a trusted OIC identity and explicit actions to a site grant."""
 
 import json
 import sys
@@ -6,7 +6,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-SERVICES = json.loads(Path(__file__).with_name("services.json").read_text("utf8"))
+ACTIONS = json.loads(Path(__file__).with_name("app.yaml").read_text("utf8"))["actions"]
 
 
 def emit(**packet):
@@ -23,15 +23,16 @@ class LocalOnly(urllib.request.HTTPRedirectHandler):
 
 def invoke(config, frame):
     ctx = frame["context"]
-    service = ctx["vmcp_id"]
+    ref = ctx["instance_ref"]
     name = frame["handler"]
     identity = ctx["access_identity"]
-    if not identity or name not in SERVICES.get(service, []):
+    if not identity or not ref or name not in ACTIONS:
         raise ValueError()
     (grant,) = [
         g
         for g in config["allowed_callers"]
-        if identity == g["identity"] and service == g["service"]
+        if identity == g["identity"] and ref == g["instance_ref"]
+        and isinstance(g["actions"], list) and name in g["actions"]
     ]
     path = Path(grant["grant_file"])
     if not path.is_absolute() or path.is_symlink():
@@ -68,7 +69,7 @@ def main():
     emit(
         type="ready",
         protocol=1,
-        handlers=[a for group in SERVICES.values() for a in group],
+        handlers=list(ACTIONS),
     )
     for line in stream:
         frame = json.loads(line)

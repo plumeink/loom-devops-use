@@ -18,9 +18,10 @@ jobs:
     if: >-
       github.repository_owner == 'wyw-ai' && github.ref == 'refs/heads/main' &&
       (!inputs.target || inputs.target == 'packages' ||
-        (github.repository == 'wyw-ai/loom-oi' && (inputs.target == 'linux' || inputs.target == 'windows'))) &&
+        (github.repository == 'wyw-ai/loom-oi' &&
+          (inputs.target == 'linux' || inputs.target == 'windows' || inputs.target == 'windows-code-mode'))) &&
       ((github.event_name == 'push' && !github.event.deleted) || github.event_name == 'workflow_dispatch')
-    runs-on: ${{ inputs.target == 'windows' && 'windows-2025' || inputs.target == 'linux' && 'ubuntu-22.04' || 'ubuntu-24.04' }}
+    runs-on: ${{ startsWith(inputs.target, 'windows') && 'windows-2025' || inputs.target == 'linux' && 'ubuntu-22.04' || 'ubuntu-24.04' }}
     permissions:
       contents: read
     env:
@@ -52,15 +53,15 @@ jobs:
         with:
           go-version: '1.26.3'
           cache: false
-      - name: Set up Rust cross-compilation for Code Mode
-        if: env.TARGET == 'packages' && env.REPO == 'loom-oi'
+      - name: Set up native Rust for Code Mode
+        if: env.REPO == 'loom-oi' && (env.TARGET == 'packages' || env.TARGET == 'windows-code-mode')
+        shell: pwsh
         run: |
-          sudo apt-get update
-          sudo apt-get install -y gcc-mingw-w64-x86-64
-          rustup toolchain install stable --profile minimal --target x86_64-pc-windows-gnu
-          rustup default stable
+          $toolchain = if ($IsWindows) { 'stable-x86_64-pc-windows-msvc' } else { 'stable-x86_64-unknown-linux-gnu' }
+          rustup toolchain install $toolchain --profile minimal
+          rustup default $toolchain
       - name: Set up the native Browser runtime
-        if: env.TARGET != 'packages'
+        if: env.TARGET == 'linux' || env.TARGET == 'windows'
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24.13.0'
@@ -72,13 +73,15 @@ jobs:
         shell: pwsh
         run: |
           # Match build.py's numeric month*100+day, without a leading zero.
-          # The commit date gives every platform and retry the same version.
+          # Use the Polaris-B release calendar (UTC+08) for both CI and operator builds.
           $seconds = git -C "src/$env:REPO" show -s --format=%ct HEAD
-          $date = [DateTimeOffset]::FromUnixTimeSeconds($seconds).UtcDateTime.ToString('yyyy.Mdd')
+          $date = [DateTimeOffset]::FromUnixTimeSeconds($seconds).ToOffset([TimeSpan]::FromHours(8)).ToString('yyyy.Mdd', [cultureinfo]::InvariantCulture)
           # Reserve 1..999 for operator-seeded snapshots of the same day.
           $build = 1000 + [long]$env:GITHUB_RUN_NUMBER
           $extra = @()
-          if ($env:TARGET -ne 'packages') {
+          if ($env:TARGET -eq 'windows-code-mode') {
+            $extra = @('--only', 'code-mode', '--platform', 'windows')
+          } elseif ($env:TARGET -ne 'packages') {
             $extra = @('--only', 'browser', '--browser', '--platform', $env:TARGET)
           }
           python src/loom-devops-use/catalog/build.py --root src --repo $env:REPO `

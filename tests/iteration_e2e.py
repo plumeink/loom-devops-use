@@ -118,6 +118,7 @@ def run(root, stack, bins, app, consumer=None, local_ra=False, supervised=False)
         keys["READ"] = input().strip()
         if not re.fullmatch(r"[a-f0-9]{64}", keys["READ"]):
             raise ValueError("Invalid paired test registration")
+    registry_ref = oic.instance_ref("studio", "studio", "registry", "registry")
     server = dict(
         version=1,
         state_dir=".ois",
@@ -129,28 +130,19 @@ def run(root, stack, bins, app, consumer=None, local_ra=False, supervised=False)
                 credential_env="LINK",
                 management_actions=actions,
                 management_credential_env="MANAGE",
-                publish_services=["rhythm-use"],
-                publish_credential_env="USE",
             )
         ),
+        instance_grants=[
+            dict(channel="studio", app=instance, access=dict(credential_env=token), actions=members)
+            for instance, token, members in (
+                ("meter", "USE", ["measure"]),
+                ("registry", "READ", ["search_packages", "resolve_package"]),
+                ("registry", "PUBLISH", ["publish_package"]),
+            )
+        ],
     )
     if consumer:
         consumer.configure(server, keys)
-    server.setdefault("services", {})
-    for svc, token, names in [
-        ("registry", "READ", ["search_packages", "resolve_package"]),
-        ("release", "PUBLISH", ["publish_package"]),
-    ]:
-        server["services"][svc] = dict(
-            access=dict(credential_env=token),
-            actions=[
-                dict(
-                    name=name,
-                    source=dict(channel="studio", app="registry", action=name),
-                )
-                for name in names
-            ],
-        )
     client = dict(
         version=1,
         state_dir=".oic",
@@ -167,7 +159,7 @@ def run(root, stack, bins, app, consumer=None, local_ra=False, supervised=False)
                 source="lab",
                 state_dir=str(root / "index"),
                 artifact_origins=[artifact_origin],
-                publishers={"consumer:release:PUBLISH": "team"},
+                publishers={f"consumer:{registry_ref}:PUBLISH": "team"},
             )
         ),
     )
@@ -249,8 +241,7 @@ def run(root, stack, bins, app, consumer=None, local_ra=False, supervised=False)
         ois_id=ident,
         token_env="ITER_PUBLISH",
         read_token_env="ITER_READ",
-        service="registry",
-        write_service="release",
+        instance_ref=registry_ref,
         channel="studio",
         instance="registry",
         name="lab",
@@ -289,7 +280,7 @@ def run(root, stack, bins, app, consumer=None, local_ra=False, supervised=False)
         ra.api(
             "POST",
             "agents",
-            dict(id="musician", tools=[], default_services=[]),
+            dict(id="musician", tools=[], allowed_selection=[], default_selection=[]),
             "admin-token",
         )
         env["ITER_RA"] = "admin-token"
@@ -366,7 +357,7 @@ def run(root, stack, bins, app, consumer=None, local_ra=False, supervised=False)
 
     def check(i):
         if consumer and not supervised:
-            consumer.toolset = cmd("status", i)["slot"]["toolset"]
+            consumer.choice = cmd("status", i)["slot"]["choice"]
             consumer.use(i == 2)
             r = cmd("verify", i, consumer.last_run)
             assert r["status"] == "active"
@@ -425,7 +416,7 @@ def run(root, stack, bins, app, consumer=None, local_ra=False, supervised=False)
                 result = record["runs"][-1]
                 assert result["session_id"] != consumer.original and result["session_id"] not in used
                 used.add(result["session_id"])
-                assert not consumer.ra.api("GET", "sessions/" + consumer.original)["services"]
+                assert not consumer.ra.api("GET", "sessions/" + consumer.original)["selection"]
                 print("PASS automated Run for", record["key"], result["run_id"], result["oi_call"], flush=True)
 
         for version in (1, 2):
@@ -453,16 +444,16 @@ def run(root, stack, bins, app, consumer=None, local_ra=False, supervised=False)
     first = approve(1)
     # Simulate a disconnect after the Registry commits and after the target installs.
     sent = []
-    original = oic.service_call
+    original = oic.instance_call
 
-    def lost(c, svc, app, action, args):
-        result = original(c, svc, app, action, args)
+    def lost(c, ref, app, action, args):
+        result = original(c, ref, app, action, args)
         sent.append(action)
         if action in ("publish_package", "install_app"):
             raise Refusal("outcome_unknown")
         return result
 
-    with patch.object(oic, "service_call", lost):
+    with patch.object(oic, "instance_call", lost):
         try:
             cmd("run", 1)
         except Refusal as exc:
@@ -480,10 +471,10 @@ def run(root, stack, bins, app, consumer=None, local_ra=False, supervised=False)
     assert sent.count("install_app") == sent.count("publish_package") == 1
     check(1)
     if local_ra:
-        assert ra.api("GET", "sessions/" + sid)["services"] == [
-            cmd("status", 1)["slot"]["toolset"]
+        assert ra.api("GET", "sessions/" + sid)["selection"] == [
+            cmd("status", 1)["slot"]["choice"]
         ]
-        assert not ra.api("GET", "sessions/" + untouched)["services"]
+        assert not ra.api("GET", "sessions/" + untouched)["selection"]
     print(
         "PASS two lost responses reconciled, one registry write and one install",
         flush=True,
@@ -578,9 +569,7 @@ def run(root, stack, bins, app, consumer=None, local_ra=False, supervised=False)
         if consumer:
             assert not consumer.exercise(consumer.sid)
         else:
-            assert not ra.api("GET", "agents/musician", token="admin-token")["grants"][
-                "tools"
-            ]
+            assert not ra.api("GET", "agents/musician", token="admin-token")["allowed_selection"]
         print("PASS revoked agent member", flush=True)
 
 

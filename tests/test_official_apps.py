@@ -37,7 +37,7 @@ class OfficialApps(unittest.TestCase):
             (self.payload / exe).touch()
             (self.payload / "app.yaml").write_text("runtime: {command: [./" + exe + "]}")
         return Namespace(service=kind, environment="lab", revision="v1", project="project", slot="slot",
-                         channel="lab", host="host", instance=None, service_name=None,
+                         channel="lab", host="host", instance=None,
                          credential_env=None, out=self.root / "release", data_dir=self.root / "data",
                          receipt_dir=self.root / "private", oic=self.root / "oic",
                          config=self.root / "oic.yaml", user=None, ois="https://ois.example.org",
@@ -64,10 +64,10 @@ class OfficialApps(unittest.TestCase):
         self.assertFalse((payload / "private.sqlite").exists())
         self.assertIn("chat_runner.py", (payload / "app.yaml").read_text())
         self.assertTrue((payload / "chat_runner.py").is_file())
-        svc = loads((a.out / "ois.patch.json").read_text())["services"]["chat"]
+        svc = loads((a.out / "ois.patch.json").read_text())["instance_grants"][0]
         self.assertTrue(svc["access"]["require_https"])
         self.assertEqual(len(svc["actions"]), 11)
-        self.assertEqual(svc["events"][0]["source"]["app"], "loom-chat")
+        self.assertEqual(svc["app"], "loom-chat")
         slot["units"]["chat"]["config"]["operator"] = "consumer:other:READ"
         with self.assertRaisesRegex(Refusal, "official_site_mismatch"):
             runtime.config_for(site["environments"]["lab"], "slot", release)
@@ -83,20 +83,20 @@ class OfficialApps(unittest.TestCase):
             apps.generate(a)
         a.publisher_env = "PUB"
         _, slot, _ = self.setup_slot(a)
-        svc = loads((a.out / "ois.patch.json").read_text())["services"]
+        svc = loads((a.out / "ois.patch.json").read_text())["instance_grants"]
         self.assertEqual(slot["units"]["registry"]["config"]["publishers"],
-                         {"consumer:registry-publish:PUB": "team"})
-        self.assertEqual(len(svc["registry"]["actions"]), 6)
-        self.assertEqual(len(svc["registry-publish"]["actions"]), 3)
+                         {f"consumer:{slot['consumer']['instance_ref']}:PUB": "team"})
+        self.assertEqual(len(svc[0]["actions"]), 6)
+        self.assertEqual(len(svc[1]["actions"]), 3)
 
     def test_registry_checks_live_ois_response(self):
         a = self.args("registry")
         _, slot, _ = self.setup_slot(a)
-        self.assertEqual(list(loads((a.out / "ois.patch.json").read_text())["services"]), ["registry"])
-        with patch.object(apps.oic, "service_call", return_value={"items": [], "source": "wrong"}):
+        self.assertEqual([g["app"] for g in loads((a.out / "ois.patch.json").read_text())["instance_grants"]], ["registry"])
+        with patch.object(apps.oic, "instance_call", return_value={"items": [], "source": "wrong"}):
             with self.assertRaisesRegex(Refusal, "official_site_mismatch"):
                 apps.check_ready(slot)
-        with patch.object(apps.oic, "service_call", side_effect=Refusal("management_rejected")), \
+        with patch.object(apps.oic, "instance_call", side_effect=Refusal("management_rejected")), \
                 patch.object(apps.time, "monotonic", side_effect=[0, 11]):
             with self.assertRaisesRegex(Refusal, "official_service_unavailable"):
                 apps.check_ready(slot)
