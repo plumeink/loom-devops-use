@@ -13,6 +13,7 @@
 | 谁掌握部署状态，谁能动容器或应用实例 | [部署对象、拓扑与执行权](architecture/deployment.md) |
 | 项目如何自带维护办法，怎样升级独立的上游依赖 | [项目接入与维护](reference/projects.md) |
 | 首次安装、跨主机故障和回退怎么验 | [完成标准](goals/acceptance.md) |
+| 如何分发 Chat 多身份网关、隔离受信宿主权限 | [网关发布和接入](../official-services.md#chat-gateway) |
 | 要修改哪个模块 | [仓库布局](../../README.md#代码归属) |
 
 ## 设计目标

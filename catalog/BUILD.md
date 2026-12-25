@@ -46,11 +46,13 @@ python catalog/build.py --root .. --repo loom-oi --publisher polaris-b \
 
 | 本地仓库 | 源码目录 | Registry 名称与要求 |
 | --- | --- | --- |
-| loom-oi | `apps/<名称>` | `workspace`、`filesystem`、`skills`、`shell`、`registry`、`file-store`、`loom-oi`、`code-mode`、`obsidian`、`sql-use`、`rule-engine`、`browser`、`computer-use`。此处的 `computer-use` 仅限 Windows。Shell 使用 Bash 或 PowerShell 7 |
+| loom-oi | `apps/<名称>` | `workspace`、`filesystem`、`skills`、`shell`、`registry`、`file-store`、`loom-oi`、`code-mode`、`obsidian`、`sql-use`、`browser`、`computer-use`。此处的 `computer-use` 仅限 Windows。Shell 使用 Bash 或 PowerShell 7 |
+| loom-oi | `apps/rule-engine` | `rule-engine` 随包提供初始化所需的 `state.sql`，运行时由宿主给每个实例指定独立的 SQLite 文件，数据库不入包 |
 | loom-oi | `apps/rule-engine/attention` | `one-attention`，使用授权的本地 One 接口 |
 | loom-oi | `scripts/workspace` | Bundle `workspace`，构建参数 `workspace-bundle`。包含 workspace、filesystem、shell 和 skills，保留上游工作区授权与输入 |
 | loom-oi-apps | `apps/media-use`、`apps/model-use` | `media-use`、`model-use`，宿主安装随包的 requirements.txt 依赖。模型包内含媒体库模块 |
 | 3d-scene-use | `oiapp` | `scene-use`，连接配置的场景服务 |
+| loom-chat | `oiapp/gateway` | `loom-chat-gateway`，多身份宿主接入包。安装随包 requirements.txt，配置专用发行方、操作主体和只供宿主访问的 Chat 令牌、PG 地址。见[网关部署](../docs/official-services.md#chat-gateway) |
 | loom-chat | `oiapp` | `loom-chat`，宿主安装随包的 requirements.txt 依赖。独立适配器连接 Chat 服务和 PostgreSQL 补读库，站点用绝对路径 `database_url_file` 提供连接串。含 HTTP 服务和 Redis 事件总线的整包按[官方服务说明](../docs/official-services.md)生成 |
 | loom-devops-use | `app` | `loom-devops`，需要本地站点管理器 |
 | loom-memory | 根目录和 `memorylib` | `memory-use`，GitHub 来源为 memory-use。需要含 JSON 支持的 SQLite |

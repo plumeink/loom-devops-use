@@ -135,6 +135,32 @@ class BundleTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, "unapproved_bundle_instances")
         self.assertFalse(any(action in ("stop_instance", "upgrade_app") and not args.get("dry_run") for action, args in fake.calls))
 
+    def test_upgrade_refuses_malformed_manager_rows_before_stopping(self):
+        cases = (
+            ("service", None, "unexpected_plan"),
+            ("ready", "false", "unapproved_bundle_instances"),
+            ("autostart", 1, "unapproved_bundle_instances"),
+        )
+        for field, value, code in cases:
+            with self.subTest(field=field):
+                fake = FakeOic()
+                original = fake.__call__
+
+                def malformed(conf, action, **args):
+                    result = original(conf, action, **args)
+                    if action == "upgrade_app" and args.get("dry_run"):
+                        result["instances"][0][field] = value
+                    return result
+
+                with mock.patch("providers.oic.invoke", side_effect=malformed):
+                    with self.assertRaises(Refusal) as caught:
+                        oic.reconcile(conf(), "apply", "bundle:workspace", NEW)
+                self.assertEqual(caught.exception.code, code)
+                self.assertFalse(any(
+                    action in ("stop_instance", "upgrade_app") and not args.get("dry_run")
+                    for action, args in fake.calls
+                ))
+
     def test_undeploy_withdraws_bundle_and_retains_member_packages(self):
         fake = FakeOic(sha=NEW)
         with mock.patch("providers.oic.invoke", side_effect=fake):

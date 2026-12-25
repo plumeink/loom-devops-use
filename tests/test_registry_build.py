@@ -85,6 +85,40 @@ class RegistryBuild(unittest.TestCase):
             self.assertEqual(set(z.namelist()), {"app.yaml", "worker.py", "requirements.txt"})
             self.assertIn(b"psycopg[binary]", z.read("requirements.txt"))
 
+    def test_chat_gateway_has_separate_identity_and_no_site_data(self):
+        self.source("loom-chat", {
+            "oiapp/app.yaml": "app: {code: loom-chat}\nruntime: {command: [python, worker.py]}",
+            "oiapp/worker.py": "print('personal')",
+            "oiapp/gateway/app.yaml": "app: {code: loom-chat-gateway}\nruntime: {command: [python, worker.py]}",
+            "oiapp/gateway/worker.py": "print('host')",
+            "oiapp/gateway/token": "must never ship",
+            "requirements.txt": "psycopg[binary]>=3.2,<4\nredis>=5,<8\n",
+        })
+        packages = self.catalog("--repo", "loom-chat", "--platform", "windows")
+        expected = {"loom-chat": b"print('personal')", "loom-chat-gateway": b"print('host')"}
+        self.assertCountEqual([r["manifest"]["name"] for r in packages], expected.keys())
+        for release in packages:
+            with zipfile.ZipFile(self.out / release["path"]) as z:
+                self.assertEqual(set(z.namelist()), {"app.yaml", "worker.py", "requirements.txt"})
+                self.assertEqual(z.read("worker.py"), expected[release["manifest"]["name"]])
+
+    def test_rule_engine_ships_schema_but_not_runtime_state(self):
+        schema = "CREATE TABLE decisions (id TEXT PRIMARY KEY);"
+        self.source("loom-oi", {
+            "apps/rule-engine/app.yaml": "app: {code: rule-engine}\nruntime: {command: [python, worker.py]}",
+            "apps/rule-engine/worker.py": "import rule_engine",
+            "apps/rule-engine/rule_engine.py": "from pathlib import Path\nPath(__file__).with_name('state.sql').read_text()",
+            "apps/rule-engine/state.sql": schema,
+            "apps/rule-engine/state.db": "private decisions",
+            "apps/rule-engine/attention/worker.py": "print('another app')",
+        })
+        releases = self.catalog("--only", "rule-engine")
+        self.assertCountEqual([r["manifest"]["platform"] for r in releases], ["linux", "windows"])
+        for release in releases:
+            with zipfile.ZipFile(self.out / release["path"]) as z:
+                self.assertEqual(set(z.namelist()), {"app.yaml", "worker.py", "rule_engine.py", "state.sql"})
+                self.assertEqual(z.read("state.sql"), schema.encode())
+
     def test_shared_modules_are_copied_without_sibling_apps(self):
         self.source("loom-oi-apps", {
             "apps/model-use/app.yaml": "app: {code: model-use}\nruntime: {command: [python, worker.py]}",

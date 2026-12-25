@@ -271,22 +271,43 @@ def rehome_bundle(db, folder, expect, project, environment, selector):
         "not_adopted",
     )
     prior = db.get("release", old["release_id"])
-    compose = prior["spec"].get("compose")
+    source = site["sources"].get(project)
     require(
-        compose
-        and compose["project"] == project
-        and compose["state"] == roll["state"]
-        and [step["service"] for step in compose["steps"]] == sequence,
+        source
+        and source["format"] == "compose"
+        and source["project"] == project,
+        "invalid_binding",
+    )
+    candidate = resolve(
+        site,
+        dict(project=project, source=project, revision=1, manifest="rollout.json"),
+        expect,
+    )
+    require(
+        old["version"] == expect
+        and source["current"] == expect
+        and prior.get("release_id") == old["release_id"]
+        and prior.get("digest") == candidate["digest"]
+        and prior.get("revision") == candidate["revision"]
+        and prior.get("source") == candidate["source"]
+        and prior.get("project") == candidate["project"]
+        and prior.get("manifest") == candidate["manifest"]
+        and prior.get("spec") == candidate["spec"],
         "wrong_baseline",
     )
-    source = site["sources"][project]
+    artifacts = prior.get("artifacts")
+    require(type(artifacts) is dict, "wrong_baseline")
     require(
-        source["format"] == "compose" and source["project"] == project,
-        "invalid_binding",
+        old["release_id"] == "rel-" + digest(dict(candidate, artifacts=artifacts))[:32],
+        "wrong_baseline",
     )
     old_ref = old["deployment"]
     old_env["slots"].pop(old["name"])
-    if not old_env["slots"] and set(old_env) == {"slots"}:
+    if (
+        old["environment"] != environment
+        and not old_env["slots"]
+        and set(old_env) == {"slots"}
+    ):
         del site["environments"][old["environment"]]
     target.setdefault("slots", {})[selector] = moved
     ref = "dep-" + digest([environment, selector])[:24]

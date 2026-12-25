@@ -8,6 +8,7 @@ import hashlib
 import ipaddress
 import os
 import re
+import shlex
 import tempfile
 import time
 from contextlib import contextmanager
@@ -631,14 +632,30 @@ def _systemd_target(config, root):
         key, _, value = line.partition("=")
         rows[key] = value
     pid = rows.get("MainPID", "")
+    exec_start = re.match(
+        r"\{\s*path=(.*?)\s*;\s*argv\[\]=(.*?)\s*;",
+        rows.get("ExecStart", ""),
+    )
+    argv = []
+    if exec_start:
+        try:
+            argv = shlex.split(exec_start.group(2), posix=os.name != "nt")
+        except ValueError:
+            pass
+    config_options = [index for index, value in enumerate(argv) if value == "-c"]
     require(
         rows.get("ActiveState") == "active"
         and rows.get("SubState") == "running"
         and pid.isdigit()
         and int(pid) > 0
         and rows.get("PIDFile") == config.get("pid_file")
-        and binary in rows.get("ExecStart", "")
-        and str(active) in rows.get("ExecStart", ""),
+        and exec_start is not None
+        and exec_start.group(1) == binary
+        and argv
+        and argv[0] == binary
+        and len(config_options) == 1
+        and config_options[0] + 1 < len(argv)
+        and argv[config_options[0] + 1] == str(active),
         "gateway_identity_changed",
     )
     return int(pid)
@@ -787,7 +804,7 @@ def _wait_generation(config, old, timeout):
 def _wait_new_generation(config, old, timeout):
     deadline = time.monotonic() + timeout
     while True:
-        if _workers(config).intersection(old):
+        if _workers(config) - old:
             return
         require(time.monotonic() < deadline, "drain_timeout")
         time.sleep(0.2)
