@@ -6,8 +6,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from bundle import rehome_bundle
-from sdk.contract import Refusal
-from sdk.manifest import sha
+from providers.runtime import resolve
+from sdk.contract import Refusal, digest
+from sdk.manifest import sha, snapshot
 
 
 class FakeDB:
@@ -33,7 +34,7 @@ class FakeDB:
         return copy.deepcopy(self.deployments)
 
     def get(self, kind, key, must=True):
-        assert kind == "release" and key == "rel-1"
+        assert kind == "release" and key == self.release["release_id"]
         return copy.deepcopy(self.release)
 
     def put(self, kind, key, value):
@@ -85,7 +86,10 @@ class RehomeBundle(unittest.TestCase):
         self.site = dict(
             version=1,
             sources={"polaris-a-ra": dict(
-                project="polaris-a-ra", format="compose", current=self.expect
+                project="polaris-a-ra", format="compose", current=self.expect,
+                revisions={self.expect: dict(
+                    path=str(self.bundle), digest=snapshot(self.bundle)
+                )},
             )},
             environments={
                 "host-polaris-a-ra": dict(slots={"application": self.slot}),
@@ -93,20 +97,34 @@ class RehomeBundle(unittest.TestCase):
             },
             grants={},
         )
+        candidate = resolve(
+            self.site,
+            dict(
+                project="polaris-a-ra",
+                source="polaris-a-ra",
+                revision=1,
+                manifest="rollout.json",
+            ),
+            self.expect,
+        )
+        candidate["artifacts"] = {
+            step["service"]: step["image"] for step in self.roll["steps"]
+        }
+        self.release_id = "rel-" + digest(candidate)[:32]
+        candidate.update(release_id=self.release_id, created="2026-12-25T00:00:00Z")
+        self.release = candidate
         self.old = dict(
             project="polaris-a-ra",
             deployment="dep-old",
             name="application",
             environment="host-polaris-a-ra",
             state="running",
-            release_id="rel-1",
+            release_id=self.release_id,
+            version=self.expect,
             revision=2,
-            versions={},
+            versions={self.release_id: {}},
             bindings={},
         )
-        self.release = dict(spec=dict(compose=dict(
-            project="polaris-a-ra", state="adopted-v1", steps=self.roll["steps"]
-        )))
         self.db = FakeDB(self.root, self.site, {"dep-old": self.old}, self.release)
         (self.root / "site.json").write_text(json.dumps(self.site), encoding="utf8")
 
@@ -129,6 +147,78 @@ class RehomeBundle(unittest.TestCase):
         self.assertEqual(site["environments"]["polaris-a"]["slots"]["ra"], self.slot)
         self.assertEqual(self.db.deleted, [("site", "dep-old")])
         self.assertEqual(len(self.db.operations), 1)
+
+    def test_rehome_within_environment_keeps_environment(self):
+        receipt = rehome_bundle(
+            self.db,
+            self.bundle,
+            self.expect,
+            "polaris-a-ra",
+            "host-polaris-a-ra",
+            "ra",
+        )
+        site = json.loads((self.root / "site.json").read_text(encoding="utf8"))
+        self.assertIn("host-polaris-a-ra", site["environments"])
+        self.assertEqual(
+            site["environments"]["host-polaris-a-ra"]["slots"],
+            {"ra": self.slot},
+        )
+        self.assertEqual(
+            self.db.deployments[receipt["deployment"]]["environment"],
+            "host-polaris-a-ra",
+        )
+
+    def test_rejects_changed_rollout_with_recomputed_digest(self):
+        self.roll["steps"][0]["image"] = "sha256:" + "9" * 64
+        (self.bundle / "rollout.json").write_text(json.dumps(self.roll), encoding="utf8")
+        self.expect = sha(self.bundle / "rollout.json")
+
+        with self.assertRaisesRegex(Refusal, "unknown_revision"):
+            self.rehome()
+
+        self.assertIn("dep-old", self.db.deployments)
+        self.assertEqual(self.db.operations, {})
+
+    def test_rejects_release_source_or_deployment_drift(self):
+        source = self.site["sources"]["polaris-a-ra"]
+        cases = (
+            ("deployment", self.old, "version", "other", "wrong_baseline"),
+            ("source", source, "current", "other", "wrong_baseline"),
+            ("release", self.release, "digest", "0" * 64, "wrong_baseline"),
+            ("release", self.release, "revision", "other", "wrong_baseline"),
+            (
+                "release",
+                self.release,
+                "artifacts",
+                {"ois": "sha256:" + "9" * 64, "ra": "sha256:" + "8" * 64},
+                "wrong_baseline",
+            ),
+            (
+                "release",
+                self.release["spec"]["compose"],
+                "state",
+                "other",
+                "wrong_baseline",
+            ),
+            (
+                "source",
+                source["revisions"][self.expect],
+                "digest",
+                "0" * 64,
+                "source_changed",
+            ),
+        )
+        for name, row, key, value, code in cases:
+            with self.subTest(name=name, field=key):
+                original = row[key]
+                row[key] = value
+                try:
+                    with self.assertRaisesRegex(Refusal, code):
+                        self.rehome()
+                finally:
+                    row[key] = original
+        self.assertIn("dep-old", self.db.deployments)
+        self.assertEqual(self.db.operations, {})
 
     def test_rejects_occupied_slot_and_changed_topology(self):
         self.site["environments"]["polaris-a"]["slots"]["ra"] = dict(project="other")
