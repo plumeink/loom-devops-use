@@ -9,11 +9,11 @@ from unittest.mock import patch
 
 import psycopg
 
-from executor.jobs import drain
+from executor.jobs import abandon, drain
 from manager.api import call
 from manager.maintenance import tick
-from manager.state import Store
-from sdk.contract import ACTION_GROUP, Refusal, check, compact
+from manager.state import Store, now
+from sdk.contract import ACTION_GROUP, Refusal, check, compact, new
 from sdk.manifest import bindings, manifest, snapshot
 
 BUILDER = """
@@ -137,6 +137,27 @@ class Trial(unittest.TestCase):
         )
         self.target = dict(deployment=self.job["deployment"])
 
+    def stuck(self, status="unknown", recovery="verification_failed", action="publish"):
+        key = new("op")
+        record = dict(
+            operation_id=key,
+            plan_ref="git-" + new("plan"),
+            actor="operator",
+            action=action,
+            status=status,
+            project="demo",
+            environment="team",
+            deployment=self.job["deployment"],
+            release_id=self.job["release_id"],
+            created=now(),
+            finished=now(),
+            steps=[],
+        )
+        if recovery is not None:
+            record["recovery"] = recovery
+        self.db.put("operation", key, record)
+        return record
+
     def test_all_changes(self):
         self.start()
         target = self.target
@@ -222,6 +243,83 @@ class Trial(unittest.TestCase):
         self.assertEqual(final["operation_id"], job["operation_id"])
         self.assertEqual((final["status"], final["recovery"]), ("failed", "restored"))
         self.assertEqual(self.ask("status", dict(target=self.target))["version"], "one")
+
+    def test_abandon_verification_failed_unknown_operation(self):
+        self.start()
+        op = self.stuck()
+        before_deployment = self.db.get("deployment", op["deployment"])
+        before_release = self.db.get("release", self.job["release_id"])
+        plan = self.plan("change_runtime", **self.target, intent="stop")
+        with self.assertRaisesRegex(Refusal, "outcome_unknown"):
+            self.ask("change_runtime", plan)
+
+        preview = abandon(self.db, op["operation_id"])
+        self.assertEqual(preview["state"], "ready")
+        self.assertEqual(preview["status"], "unknown")
+        self.assertEqual(preview["recovery"], "verification_failed")
+        self.assertEqual(preview["steps"], 0)
+
+        closed = abandon(self.db, op["operation_id"], preview["fingerprint"])
+        self.assertEqual(closed["state"], "closed")
+        self.assertEqual(closed["status"], "failed")
+        self.assertEqual(closed["recovery"], "verification_failed")
+        self.assertEqual(closed["finished"], op["finished"])
+        self.assertEqual(closed["steps"][-1]["step"], "operator_abandoned")
+        self.assertEqual(closed["steps"][-1]["actor"], "@local")
+        self.assertNotIn(op["operation_id"], self.db.pending())
+        stored = self.db.get("operation", op["operation_id"])
+        self.assertEqual((stored["status"], stored["recovery"]), ("failed", "verification_failed"))
+        self.assertEqual(self.db.get("deployment", op["deployment"]), before_deployment)
+        self.assertEqual(self.db.get("release", self.job["release_id"]), before_release)
+        self.assertEqual(self.ask("change_runtime", plan)["status"], "queued")
+
+    def test_abandon_refuses_other_states(self):
+        self.start()
+        for status in ("queued", "running", "waiting", "succeeded", "failed"):
+            op = self.stuck(status=status)
+            with self.subTest(status=status), self.assertRaisesRegex(
+                Refusal, "cannot_close"
+            ):
+                abandon(self.db, op["operation_id"])
+        for recovery in (None, "paused", "restored"):
+            op = self.stuck(recovery=recovery)
+            with self.subTest(recovery=recovery), self.assertRaisesRegex(
+                Refusal, "cannot_close"
+            ):
+                abandon(self.db, op["operation_id"])
+        op = self.stuck(action="change_runtime")
+        with self.assertRaisesRegex(Refusal, "cannot_close"):
+            abandon(self.db, op["operation_id"])
+
+    def test_abandon_requires_the_previewed_fingerprint(self):
+        self.start()
+        op = self.stuck()
+        preview = abandon(self.db, op["operation_id"])
+        with self.assertRaisesRegex(Refusal, "stale_plan"):
+            abandon(self.db, op["operation_id"], "0" * 64)
+        self.assertEqual(
+            self.db.get("operation", op["operation_id"])["status"], "unknown"
+        )
+
+        self.db.put(
+            "operation",
+            op["operation_id"],
+            dict(op, code="changed_after_preview"),
+        )
+        with self.assertRaisesRegex(Refusal, "stale_plan"):
+            abandon(self.db, op["operation_id"], preview["fingerprint"])
+
+        closed = abandon(
+            self.db,
+            op["operation_id"],
+            abandon(self.db, op["operation_id"])["fingerprint"],
+        )
+        self.assertEqual(closed["status"], "failed")
+        with self.assertRaisesRegex(Refusal, "cannot_close"):
+            abandon(self.db, op["operation_id"], closed["fingerprint"])
+        self.assertEqual(
+            len(self.db.get("operation", op["operation_id"])["steps"]), 1
+        )
 
     def test_checkpoint_error_defers_recovery_until_reconnect(self):
         self.start()

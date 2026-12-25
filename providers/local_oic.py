@@ -195,13 +195,16 @@ def _reconcile(conf, intent, package, digest):
         require(row["instance_id"] == instance and row["package"] == package
                 and row["owner"] == "local" and _hex(row["revision"]), "unexpected_instance")
 
-    def inspect(*, transition=False):
-        view = call("inspect", package)
+    def recorded(view):
+        return next((item for item in record.get("packages", [])
+                     if view["sha256"] == item["sha256"]
+                     and item["digest"] in releases
+                     and view["source"] == str(Path(releases[item["digest"]]))), None)
+
+    def inspect(*, view=None, transition=False):
+        view = view or call("inspect", package)
         # A pending install/upgrade may have committed just before a timeout.
-        match = next((item for item in record.get("packages", [])
-                      if view["sha256"] == item["sha256"]
-                      and item["digest"] in releases
-                      and view["source"] == str(Path(releases[item["digest"]]))), None)
+        match = recorded(view)
         require(match and view["name"] == package and not view.get("registry"), "unexpected_package")
         record["packages"] = [match]
         rows = view["instances"]
@@ -256,10 +259,14 @@ def _reconcile(conf, intent, package, digest):
 
     old, row = None, None
     if installed():
-        if not record:
+        view = call("inspect", package)
+        match = recorded(view)
+        if not record or match is None:
             adoption = conf.get("adoption")
-            require(adoption and intent == "apply", "explicit_adoption_required")
-            view = call("inspect", package)
+            require(
+                adoption and intent == "apply",
+                "unexpected_package" if record else "explicit_adoption_required",
+            )
             rows = view.get("instances")
             require(view.get("name") == package and not view.get("registry")
                     and view.get("sha256") == adoption["sha256"]
@@ -275,7 +282,7 @@ def _reconcile(conf, intent, package, digest):
                           packages=[dict(digest=digest, sha256=adoption["sha256"])],
                           revision=adoption["revision"])
             _save(path, record)
-        old, row = inspect()
+        old, row = inspect(view=view)
     elif intent == "undeploy":
         path.unlink(missing_ok=True)
         return

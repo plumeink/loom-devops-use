@@ -6,7 +6,7 @@ import psycopg
 
 from manager import routing
 from manager.plan import recheck
-from manager.state import Grant, now
+from manager.state import Grant, now, public
 from providers import runtime as rt
 from sdk.contract import Refusal, digest, new, require
 
@@ -366,6 +366,67 @@ def recover(db, site, op, old, dep, code):
         recovery="restored" if old else "removed",
         actual=old and old["release_id"],
     )
+
+
+def _closeable(op):
+    return (
+        op["status"] == "unknown"
+        and op.get("recovery") == "verification_failed"
+        and op.get("action") in ("publish", "deploy", "rollback")
+    )
+
+
+def _abandon_preview(op):
+    return dict(
+        state="ready",
+        operation_id=op["operation_id"],
+        plan_ref=op.get("plan_ref"),
+        actor=op.get("actor"),
+        fingerprint=digest(op),
+        status=op["status"],
+        recovery=op["recovery"],
+        code=op.get("code"),
+        action=op["action"],
+        project=op.get("project"),
+        environment=op.get("environment"),
+        deployment=op.get("deployment"),
+        release_id=op.get("release_id"),
+        created=op["created"],
+        finished=op.get("finished"),
+        steps=len(op["steps"]),
+    )
+
+
+def abandon(db, operation_id, fingerprint=None):
+    """Close one verification-failed unknown operation after exact confirmation.
+
+    This is an operator-only alternative to recovery. It never touches the
+    deployment or release records and never weakens package verification; the
+    caller must first inspect the operation and then repeat its exact digest.
+    """
+    if fingerprint is None:
+        with db.atomic():
+            op = db.get("operation", operation_id)
+            require(_closeable(op), "cannot_close")
+            return _abandon_preview(op)
+    with db.leader(), db.atomic():
+        op = db.get("operation", operation_id)
+        require(_closeable(op), "cannot_close")
+        current = digest(op)
+        require(fingerprint == current, "stale_plan")
+        op["status"] = "failed"
+        op["steps"].append(
+            dict(
+                at=now(),
+                step="operator_abandoned",
+                actor="@local",
+                code=op.get("code"),
+                recovery=op.get("recovery"),
+                fingerprint=current,
+            )
+        )
+        db.put("operation", operation_id, op)
+        return dict(public(op), state="closed", fingerprint=current)
 
 
 def drain(db):
