@@ -4,7 +4,7 @@ import re
 import time
 from pathlib import Path
 
-from providers.local_oic import _absolute, _cli, _hex, _save
+from providers.local_oic import _absolute, _cli, _hex, _save, _transition_revision
 from sdk.contract import Refusal, digest as fingerprint, loads, require
 from sdk.manifest import snapshot
 
@@ -57,6 +57,7 @@ def reconcile(conf, intent, package, digest):
 
 def _reconcile(conf, intent, package, digest):
     local, instance, service = conf["local"], conf["instance"], conf["service"]
+    settings = conf.get("inputs", {})
     releases, packages = conf["releases"], sorted(conf["bundle_packages"])
     source = Path(releases[digest])
     directory = Path(local.get("state_dir", Path(local["config"]).parent / ".loom-devops-oic"))
@@ -113,7 +114,20 @@ def _reconcile(conf, intent, package, digest):
         return match["digest"], rows[0]
 
     def change(action, running):
-        row = call("app", action, instance)
+        try:
+            row = call("app", action, instance)
+        except Refusal:
+            # OIC commits the desired state and revision before launching or
+            # retiring the worker, so a timeout may follow a real transition.
+            _, after = inspect(transition=True)
+            previous = record.get("revision")
+            if after and after["revision"] != previous:
+                require(after["autostart"] is running
+                        and after["revision"] == _transition_revision(after, settings, previous),
+                        "unexpected_instance")
+                record["revision"] = after["revision"]
+                _save(path, record)
+            raise
         check_instance(row)
         require(row["autostart"] is running, "unexpected_instance")
         record["revision"] = row["revision"]
