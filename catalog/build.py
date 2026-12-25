@@ -82,11 +82,12 @@ APPS.update({
     "computer-use": App("loom-oi", "apps/computer-use", platforms=("windows",)),
     "obsidian": App("loom-oi", "apps/obsidian", "python", ("worker.py",)),
     "sql-use": App("loom-oi", "apps/sql-use", "python", ("worker.py",)),
-    "rule-engine": App("loom-oi", "apps/rule-engine", "python", ("worker.py", "rule_engine.py")),
+    "rule-engine": App("loom-oi", "apps/rule-engine", "python", ("worker.py", "rule_engine.py", "state.sql")),
     "one-attention": App("loom-oi", "apps/rule-engine/attention", "python", ("worker.py",)),
     "workspace-bundle": App("loom-oi", "scripts/workspace", "bundle"),
     "scene-use": App("3d-scene-use", "oiapp", "python", ("worker.py",)),
     "loom-chat": App("loom-chat", "oiapp", "python", ("worker.py",), shared=("requirements.txt",)),
+    "loom-chat-gateway": App("loom-chat", "oiapp/gateway", "python", ("worker.py",), shared=("requirements.txt",)),
     "loom-devops": App("loom-devops-use", "app", "python", ("worker.py",)),
     EVAL: App(EVAL, "app", "python", ("worker.py",)),
     "memory-use": App("loom-memory", ".", "python", (

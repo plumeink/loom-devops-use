@@ -111,3 +111,10 @@ python3 -B tests/catalog_linux.py --postgres "$POSTGRES_REF" --redis "$REDIS_REF
 ```
 
 测试通过回环 HTTP 调用临时站点，使用独立的管理库、数据目录和 Docker 内网，不需要现有站点令牌。分别验证登记、上线、写入、停启、读回和下线保留数据。测试结束销毁自身容器、网络和临时数据。
+
+<a id="chat-gateway"></a>
+## 多身份 Chat 网关
+
+RA 群聊使用单独的 `loom-chat-gateway` 包。Registry 从同一版 loom-chat 的 `oiapp/gateway` 提取清单和 worker，并带上共享依赖清单。CI 构建网关和单身份适配器两个独立制品。交付范围只含代码和依赖声明，安装包不会自动签发身份、创建第二套 Chat 或向普通 Agent 开放管理授权。
+
+按[网关接入说明](https://github.com/wyw-ai/loom-chat/blob/main/README.md#gateway)先在 Chat HTTP 服务所在主机安装依赖，再配置同库 PG 连接、发行方、令牌文件和网关操作主体。OIS 将该实例的 `bind_actor`、`unbind_actor`、`chat_as` 和 `message_received` 只授予宿主插件专用凭据。禁止将其交给普通工具目录或前端。独立升级时保持发行方、部署和视图标识及操作主体不变。网关自己的绑定和位置随 Chat 数据库备份。验收时用两个独立身份查验互相提及、回复和断线补读，删除接入许可后确认读取遭拒。
