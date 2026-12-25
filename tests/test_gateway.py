@@ -78,6 +78,86 @@ class GatewayContract(unittest.TestCase):
         with self.assertRaisesRegex(Refusal, "invalid_gateway_ip"):
             gateway.render([route()], {"resolver": "127.0.0.11;include"})
 
+    def test_compatibility_routing(self):
+        config = {
+            "resolver": "127.0.0.11",
+            "unix_listeners": [dict(path="/run/ra-link/ra.sock", upstream="ra:7331")],
+        }
+        conf = gateway.render([
+            route(path="/", upstreams={"default": ["ra:7331"]},
+                  proxy_prefix="/webui", plain_fallback=True),
+            route(path="/magpie", upstreams={"default": ["magpie:80"]},
+                  exact_redirect_to="/magpie/",
+                  body_limit=2 * 1024**2, read_timeout=120),
+            route(path="/old", upstreams={"default": ["ra:7331"]},
+                  redirect_to="/"),
+            route(path="/health", upstreams={"default": ["ra:7331"]},
+                  exact_only=True),
+            route(path="/api", upstreams={"default": ["ra:7331"]},
+                  prefix_only=True),
+        ], config)
+        self.assertIn("listen unix:/run/ra-link/ra.sock;", conf)
+        self.assertIn("/webui$uri$is_args$args;", conf)
+        self.assertIn("error_page 404 405 = @plain_", conf)
+        self.assertIn("client_max_body_size 2097152;", conf)
+        self.assertIn("proxy_read_timeout 120s;", conf)
+        self.assertIn("return 308 /;", conf)
+        self.assertIn("location = /health {", conf)
+        self.assertNotIn("location ^~ /health/ {", conf)
+        self.assertIn("location ^~ /api/ {", conf)
+        self.assertNotIn("location = /api {", conf)
+        self.assertIn("location = /magpie {", conf)
+        self.assertIn("return 308 /magpie/;", conf)
+        self.assertEqual(gateway.render([
+            route(path="/old", upstreams={"default": ["ra:7331"]}, redirect_to="/"),
+            route(path="/health", upstreams={"default": ["ra:7331"]},
+                  exact_only=True),
+            route(path="/api", upstreams={"default": ["ra:7331"]},
+                  prefix_only=True),
+            route(path="/magpie", upstreams={"default": ["magpie:80"]},
+                  exact_redirect_to="/magpie/",
+                  body_limit=2 * 1024**2, read_timeout=120),
+            route(path="/", upstreams={"default": ["ra:7331"]},
+                  proxy_prefix="/webui", plain_fallback=True),
+        ], config), conf)
+        for change in (
+            {"plain_fallback": "yes"},
+            {"proxy_prefix": "/"},
+            {"body_limit": 0},
+            {"read_timeout": 0},
+            {"redirect_to": "/.."},
+            {"exact_redirect_to": "/.."},
+            {"exact_redirect_to": "/magpie//"},
+            {"exact_only": True, "path": "/"},
+            {"prefix_only": True, "path": "/"},
+            {"exact_only": True, "prefix_only": True},
+        ):
+            with self.subTest(change=change), self.assertRaises(Refusal):
+                gateway.render([route(**change)], {})
+
+    def test_service_assignment_is_present_in_gateway_evidence(self):
+        conf = gateway.render([
+            route(service="polaris-ra", upstreams={"default": ["ra:80"]}),
+            route(path="/old", redirect_to="/", service="redirect-service",
+                  ingress_id="ing-" + "1" * 24),
+            route(path="/private", deny=True, service="hidden"),
+        ], {})
+        self.assertIn("log_format loom '$request_id $host $loom_service ", conf)
+        self.assertIn("# loom-service polaris-ra", conf)
+        self.assertIn('set $loom_service "polaris-ra";', conf)
+        self.assertIn("proxy_set_header X-Loom-Service polaris-ra;", conf)
+        self.assertIn("# loom-service redirect-service", conf)
+        self.assertIn('set $loom_service "redirect-service";', conf)
+        self.assertIn("add_header X-Loom-Route ing-" + "1" * 24 + " always;", conf)
+        self.assertIn("# loom-service hidden", conf)
+        self.assertIn('set $loom_service "hidden";', conf)
+        for value in ("", ".hidden", "a;b", "a b", 7):
+            with self.subTest(value=value), self.assertRaises(Refusal):
+                gateway.render([route(service=value)], {})
+        legacy = gateway.render([route()], {})
+        self.assertNotIn("$loom_service", legacy)
+        self.assertNotIn("loom-service", legacy)
+
 
 class Activation(unittest.TestCase):
     def setUp(self):
@@ -169,13 +249,92 @@ class Activation(unittest.TestCase):
                 self.active.write_bytes(gateway.render([], self.config).encode())
         self.assertEqual(gateway.current_hash(self.config), self.initial)
 
-    def test_pre_drain_timeout_aborts_change(self):
+    def test_pre_activation_timeout_aborts_change(self):
         self.config["drain_timeout"] = 10
-        with patch.object(gateway, "_wait_generation", side_effect=Refusal("drain_timeout")):
+        with patch.object(gateway, "_wait_new_generation", side_effect=Refusal("drain_timeout")):
             with self.assertRaisesRegex(Refusal, "drain_timeout"):
                 gateway.apply([route()], self.config)
         self.assertEqual(self.signals, 2)
         self.assertEqual(gateway.current_hash(self.config), self.initial)
+
+    def test_config_activation_does_not_wait_for_old_generation_to_exit(self):
+        self.config["drain_timeout"] = 10
+        with patch.object(gateway, "_wait_generation", side_effect=AssertionError):
+            with patch.object(gateway, "_wait_new_generation") as wait_new:
+                gateway.apply([route()], self.config, self.initial)
+        wait_new.assert_called_once()
+        self.assertEqual(self.signals, 1)
+        self.assertNotEqual(gateway.current_hash(self.config), self.initial)
+
+
+class SystemdActivation(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.binary = self.root / "nginx"
+        self.binary.write_bytes(b"")
+        self.binary.chmod(0o755)
+        self.config = {
+            "kind": "systemd",
+            "directory": str(self.root),
+            "unit": "loom-gateway.service",
+            "binary": str(self.binary),
+            "bind": "127.0.0.1",
+            "pid_file": "/run/loom-gateway/test.pid",
+            "access_log": "/var/log/loom-gateway/access.log",
+            "unix_listeners": [{"path": "/srv/loom/ra.sock", "upstream": "ra:7331"}],
+        }
+        self.active = self.root / "nginx.conf"
+        self.active.write_bytes(gateway.render([], self.config).encode())
+        self.initial = gateway.current_hash(self.config)
+        self.generation = 0
+        self.signals = 0
+        self.fail = ""
+        stub = patch.object(gateway, "command", self.command)
+        stub.start()
+        self.addCleanup(stub.stop)
+
+    def command(self, argv, timeout):
+        if argv[:2] == ["systemctl", "show"]:
+            return "\n".join([
+                "ActiveState=active",
+                "SubState=running",
+                f"MainPID={1000 + self.generation}",
+                f"ExecStart={{ path={self.binary} ; argv[]={self.binary} -c {self.active} ; }}",
+                f"PIDFile={self.config['pid_file']}",
+            ])
+        if argv[0] == str(self.binary):
+            self.assertEqual(argv[1:4], ["-t", "-q", "-c"])
+            self.assertTrue(Path(argv[4]).is_file())
+            if self.fail == "test":
+                raise Refusal("provider_failed")
+            return ""
+        if argv[:2] == ["systemctl", "reload"]:
+            self.signals += 1
+            self.generation += 1
+            if self.signals == 1 and self.fail == "reload":
+                raise Refusal("provider_failed")
+            return ""
+        self.assertEqual(argv[:4], ["ps", "-o", "pid=", "--ppid", str(1000 + self.generation)])
+        return str(2000 + self.generation)
+
+    def test_activation_and_rollback(self):
+        result = gateway.apply([route()], self.config, self.initial)
+        current = gateway.current_hash(self.config)
+        self.assertEqual(current, result["digest"])
+        self.assertEqual(self.signals, 1)
+        gateway.rollback(self.config, self.initial, current)
+        self.assertEqual(gateway.current_hash(self.config), self.initial)
+        self.assertEqual(self.signals, 2)
+
+    def test_failed_validation_or_signal_restores_previous(self):
+        for mode in ("test", "reload"):
+            self.fail = mode
+            with self.assertRaisesRegex(Refusal, "provider_failed"):
+                gateway.apply([route()], self.config, self.initial)
+            self.assertEqual(gateway.current_hash(self.config), self.initial)
+        self.assertEqual(self.signals, 2)
 
 
 @unittest.skipUnless(os.getenv("LOOM_TEST_NGINX"), "requires local Nginx")

@@ -13,7 +13,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from providers.runtime import docker
+from providers.runtime import command, docker
 from sdk.contract import Refusal, digest, loads, require
 
 
@@ -34,6 +34,20 @@ def _path(value):
         and (value == "/" or re.fullmatch(r"(?:/[A-Za-z0-9._~-]+)+", value))
         and not {".", ".."}.intersection(value.split("/")),
         "invalid_gateway_path",
+    )
+    return value
+
+
+def _redirect(value):
+    require(
+        isinstance(value, str)
+        and (value == "/" or re.fullmatch(r"(?:/[A-Za-z0-9._~-]+)+/?", value)),
+        "invalid_redirect",
+    )
+    base = value[:-1] if value.endswith("/") and value != "/" else value
+    require(
+        not {".", ".."}.intersection(base.split("/")) and base == _path(base),
+        "invalid_redirect",
     )
     return value
 
@@ -62,10 +76,22 @@ def _literal(value):
     return f"[{ip}]" if ip.version == 6 else str(ip)
 
 
+def _service(value):
+    require(
+        isinstance(value, str)
+        and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.@-]{0,126}", value),
+        "invalid_service",
+    )
+    return value
+
+
 def _pool(route, config, pools):
     # split_clients chooses a release group. Balance only within that group.
     # Never expand a missing slot to the default pool.
     key = "pool_" + digest([route["domain"], route["path"]])[:20]
+    service = route.get("service")
+    if service is not None:
+        service = _service(service)
     bindings = route.get("backends", [{"group": "default", "weight": 100}])
     members = route.get("upstreams", {})
     require(isinstance(members, dict) and isinstance(bindings, list) and bindings, "invalid_backends")
@@ -96,6 +122,8 @@ def _pool(route, config, pools):
         if servers:
             pool = f"{key}_{i}"
             pools.append(f"upstream {pool} {{")
+            if service is not None:
+                pools.append(f"    # loom-service {service}")
             if dynamic:
                 # Nginx 1.27.3+ can track a recreated Docker service by name.
                 pools.append(f"    zone {pool} 64k;")
@@ -118,13 +146,64 @@ def _pool(route, config, pools):
 
 def _handler(route, config, pools):
     if route.get("deny"):
-        return ["return 404;"]
+        return [
+            *(["# loom-service " + route["service"]] if "service" in route else []),
+            *(
+                ['set $loom_service "%s";' % route["service"]]
+                if "service" in route
+                else []
+            ),
+            "return 404;",
+        ]
     access = route.get("access", "public")
     require(access in ("authenticated", "public"), "invalid_access")
+    redirect = route.get("redirect_to")
+    if redirect is not None:
+        require(access == "public" and redirect == _redirect(redirect), "invalid_redirect")
+        ref = route.get("ingress_id")
+        headers = []
+        if "service" in route:
+            headers.append("# loom-service " + route["service"])
+            headers.append('set $loom_service "%s";' % route["service"])
+        if isinstance(ref, str) and re.fullmatch("ing-[a-f0-9]{24}", ref):
+            headers.extend([
+                "add_header X-Request-ID $request_id always;",
+                f"add_header X-Loom-Route {ref} always;",
+            ])
+        return [*headers, "return 308 " + redirect + ";"]
     if access == "authenticated":
         require(config.get("auth_file"), "auth_required")
+    body_limit = route.get("body_limit")
+    if body_limit is not None:
+        require(type(body_limit) is int and 0 < body_limit <= 5 * 1024**3,
+                "invalid_body_limit")
+    timeouts = {}
+    for name in ("read_timeout", "send_timeout"):
+        value = route.get(name)
+        if value is not None:
+            require(type(value) is int and 0 < value <= 86400, "invalid_timeout")
+            timeouts[name] = value
+    prefix = route.get("proxy_prefix")
+    if prefix is not None:
+        require(prefix != "/" and not prefix.endswith("/") and prefix == _path(prefix),
+                "invalid_proxy_prefix")
+    fallback = route.get("plain_fallback", False)
+    require(type(fallback) is bool, "invalid_plain_fallback")
+    exact_only = route.get("exact_only", False)
+    prefix_only = route.get("prefix_only", False)
+    require(
+        type(exact_only) is bool and type(prefix_only) is bool
+        and not (exact_only and prefix_only),
+        "invalid_path_shape",
+    )
     target = _pool(route, config, pools)
     lines = []
+    if "service" in route:
+        lines.extend([
+            f"# loom-service {route['service']}",
+            f'set $loom_service "{route["service"]}";',
+            f"proxy_set_header X-Loom-Service {route['service']};",
+        ])
     ref = route.get("ingress_id")
     if isinstance(ref, str) and re.fullmatch("ing-[a-f0-9]{24}", ref):
         lines.extend([
@@ -168,9 +247,28 @@ def _handler(route, config, pools):
         "proxy_set_header Upgrade $loom_upgrade;",
         "proxy_set_header Connection $loom_connection;",
         "proxy_set_header X-Request-ID $request_id;",
-        f"proxy_pass {'https' if protocol == 'https' else 'http'}://{target};",
+        "proxy_pass {}://{}{}$uri$is_args$args;".format(
+            "https" if protocol == "https" else "http", target,
+            "" if prefix is None else prefix,
+        ),
     ])
+    for name, value in timeouts.items():
+        directive = "proxy_read_timeout" if name == "read_timeout" else "proxy_send_timeout"
+        lines.append(f"{directive} {value}s;")
+    if body_limit is not None:
+        lines.append(f"client_max_body_size {body_limit};")
+    if prefix is not None and fallback:
+        ref = digest([route["domain"], route["path"]])[:20]
+        lines.extend([
+            "proxy_intercept_errors on;",
+            f"error_page 404 405 = @plain_{ref};",
+            f"# loom-fallback {ref} {target}",
+        ])
     return lines
+
+
+def _services(routes):
+    return sorted(route.get("service") for route in routes if route.get("service"))
 
 
 def _vhost(host, paths, config, pools, listener):
@@ -195,6 +293,69 @@ def _vhost(host, paths, config, pools, listener):
         lines.append("    location / { return 404; }")
     for path, route in sorted(paths.items()):
         body = _handler(route, config, pools)
+        access = route.get("access", "public")
+        exact_only = route.get("exact_only", False)
+        prefix_only = route.get("prefix_only", False)
+        require(
+            type(exact_only) is bool and type(prefix_only) is bool
+            and not (exact_only and prefix_only)
+            and not ((exact_only or prefix_only) and path == "/"),
+            "invalid_path_shape",
+        )
+        exact_redirect = route.get("exact_redirect_to")
+        exact_body = None
+        if exact_redirect is not None:
+            require(
+                access == "public" and path != "/"
+                and exact_redirect == _redirect(exact_redirect),
+                "invalid_redirect",
+            )
+            ref = route.get("ingress_id")
+            exact_body = []
+            if isinstance(ref, str) and re.fullmatch("ing-[a-f0-9]{24}", ref):
+                exact_body.extend([
+                    "add_header X-Request-ID $request_id always;",
+                    f"add_header X-Loom-Route {ref} always;",
+                ])
+            if "service" in route:
+                exact_body.insert(0, "# loom-service " + route["service"])
+                exact_body.insert(1, 'set $loom_service "%s";' % route["service"])
+            exact_body.append("return 308 " + exact_redirect + ";")
+        fallback = []
+        marker = next(
+            (line for line in body if line.startswith("# loom-fallback ")), None
+        )
+        if marker:
+            ref, target = marker.split()[2:]
+            fallback.extend([
+                f"    location @plain_{ref} {{",
+                *(
+                    ["        # loom-service " + route["service"]]
+                    if "service" in route
+                    else []
+                ),
+                *(
+                    ['        set $loom_service "%s";' % route["service"]]
+                    if "service" in route
+                    else []
+                ),
+                *(
+                    [f"        proxy_set_header X-Loom-Service {route['service']};"]
+                    if "service" in route
+                    else []
+                ),
+                "        proxy_set_header Host $host;",
+                "        proxy_set_header X-Forwarded-Host $host;",
+                "        proxy_set_header X-Forwarded-Proto "
+                + config.get("forwarded_proto", "$scheme")
+                + ";",
+                "        proxy_set_header X-Forwarded-For $remote_addr;",
+                "        proxy_set_header X-Real-IP $remote_addr;",
+                '        proxy_set_header Forwarded "";',
+                '        proxy_set_header Connection "";',
+                f"        proxy_pass http://{target};",
+                "    }",
+            ])
         if any(line.startswith("proxy_pass ") for line in body):
             # Only ordinary reads may fail over on a transport error. Named
             # locations preserve the original URI and query. No redirects on
@@ -209,11 +370,22 @@ def _vhost(host, paths, config, pools, listener):
                 "    }",
             ])
             body = [f"error_page 418 = {read};", "if ($loom_retryable) { return 418; }", *body]
-        locations = ["/"] if path == "/" else ["= " + path, "^~ " + path + "/"]
+        if path == "/":
+            locations = ["/"]
+        elif exact_only:
+            locations = ["= " + path]
+        elif prefix_only:
+            locations = ["^~ " + path + "/"]
+        else:
+            locations = ["= " + path, "^~ " + path + "/"]
         for location in locations:
             lines.append(f"    location {location} {{")
-            lines.extend("        " + line for line in body)
+            lines.extend(
+                "        " + line
+                for line in (exact_body if exact_body and location.startswith("= ") else body)
+            )
             lines.append("    }")
+        lines.extend(fallback)
     lines.append("}")
     return lines
 
@@ -249,14 +421,43 @@ def _issuer(hosts, config, pools, listener):
 def render(routes, config):
     """Generate the complete site, including explicit deny-by-default rules."""
     port = config.get("listen", 8080)
+    pid_file = config.get("pid_file", "/tmp/loom-gateway.pid")
+    access_log = config.get("access_log", "/dev/stdout")
+    kind = config.get("kind", "docker")
+    host_mode = kind == "systemd"
     require(type(port) is int and 0 < port <= 65535, "invalid_listener")
+    _path(pid_file)
+    _path(access_log)
+    require(kind in ("docker", "systemd"), "invalid_gateway_kind")
+    if host_mode:
+        require(
+            "container" not in config
+            and re.fullmatch(r"[A-Za-z0-9@._-]+\.service", config.get("unit", ""))
+            and pid_file.startswith("/run/"),
+            "invalid_gateway_service",
+        )
     require(config.get("balance", "round_robin") in ("round_robin", "least_conn"), "invalid_balance")
     tls = config.get("tls")
     require("tls" not in config or isinstance(tls, dict) and tls, "certificate_missing")
     bind = _literal(config["bind"]) + ":" if "bind" in config else ""
     listener = f"listen {bind}{port}" + (" ssl" if tls else "")
+    unix = []
+    seen_unix = set()
+    for item in config.get("unix_listeners", []):
+        require(isinstance(item, dict), "invalid_unix_listener")
+        require(set(item) == {"path", "upstream"}, "invalid_unix_listener")
+        path = _path(item["path"])
+        require(
+            (host_mode or path.startswith("/run/"))
+            and path not in seen_unix,
+            "invalid_unix_listener",
+        )
+        seen_unix.add(path)
+        unix.append((path, _address(item["upstream"])))
     hosts = {}
     for route in routes:
+        if "service" in route:
+            _service(route["service"])
         host = _domain(route["domain"], wildcard=True)
         path = _path(route.get("path", "/"))
         paths = hosts.setdefault(host, {})
@@ -267,19 +468,22 @@ def render(routes, config):
         servers.extend(_vhost(host, paths, config, pools, listener))
     if "ask_host" in config:
         servers.extend(_issuer(hosts, config, pools, listener))
+    service_log = "$loom_service " if _services(routes) else ""
     default_tls = "ssl_reject_handshake on; " if tls else ""
     prefix = HEADER + r"""worker_processes 1;
-pid /tmp/loom-gateway.pid;
+pid """ + pid_file + r""";
 error_log stderr warn;
 events { worker_connections 2048; }
 http {
     server_tokens off;
+    absolute_redirect off;
     server_names_hash_bucket_size 512;
     map_hash_bucket_size 512;
-    log_format loom '$request_id $host $status $upstream_addr $upstream_status';
-    access_log /dev/stdout loom;
+    log_format loom '$request_id $host """ + service_log + r"""$status $upstream_addr $upstream_status';
+    access_log """ + access_log + r""" loom;
     proxy_http_version 1.1;
     proxy_read_timeout 3600s;
+    proxy_send_timeout 3600s;
     proxy_connect_timeout 5s;
     proxy_next_upstream off;
     proxy_buffering off;
@@ -296,8 +500,22 @@ http {
         "~^[^?]*/[.][.]?(?:/|[?]|$)" 1;
     }
 """
+    unix_servers = []
+    for path, target in sorted(unix):
+        unix_servers.extend([
+            "server {",
+            f"    listen unix:{path};",
+            "    access_log off;",
+            "    location / {",
+            '        proxy_set_header Connection "";',
+            f"        proxy_pass http://{target};",
+            "    }",
+            "}",
+        ])
     default = f"server {{ {listener} default_server; {default_tls}return 404; }}"
-    return prefix + "".join(f"    {line}\n" for line in [*pools, default, *servers]) + "}\n"
+    return prefix + "".join(
+        f"    {line}\n" for line in [*pools, default, *unix_servers, *servers]
+    ) + "}\n"
 
 
 def _directory(config):
@@ -322,6 +540,8 @@ def current_hash(config):
 
 
 def _target(config, root):
+    if config.get("kind") == "systemd":
+        return _systemd_target(config, root)
     # Pin the actual container ID for both validation and reload. A reused
     # container name must never make us reload an unrelated gateway.
     name = config["container"]
@@ -345,6 +565,44 @@ def _target(config, root):
         "gateway_mount_changed",
     )
     return cid, mount
+
+
+def _systemd_target(config, root):
+    unit = config.get("unit", "")
+    binary = config.get("binary", "/usr/sbin/nginx")
+    require(
+        re.fullmatch(r"[A-Za-z0-9@._-]+\.service", unit)
+        and isinstance(binary, str)
+        and not any(c.isspace() for c in binary),
+        "invalid_gateway_service",
+    )
+    executable = Path(binary)
+    require(
+        executable.is_absolute() and executable.is_file() and not executable.is_symlink()
+        and os.access(executable, os.X_OK),
+        "invalid_gateway_service",
+    )
+    active = root / "nginx.conf"
+    rows = {}
+    for line in command(
+        ["systemctl", "show", unit,
+         "--property=ActiveState,SubState,MainPID,ExecStart,PIDFile"],
+        timeout=10,
+    ).splitlines():
+        key, _, value = line.partition("=")
+        rows[key] = value
+    pid = rows.get("MainPID", "")
+    require(
+        rows.get("ActiveState") == "active"
+        and rows.get("SubState") == "running"
+        and pid.isdigit()
+        and int(pid) > 0
+        and rows.get("PIDFile") == config.get("pid_file")
+        and binary in rows.get("ExecStart", "")
+        and str(active) in rows.get("ExecStart", ""),
+        "gateway_identity_changed",
+    )
+    return int(pid)
 
 
 def _write(root, data):
@@ -395,20 +653,38 @@ def _switch(root, config, data, expected_hash, timeout=None):
     if not result["changed"]:
         return result
 
-    cid, mount = _target(config, root)
+    host = config.get("kind") == "systemd"
+    target = _target(config, root)
     workers = None
     if timeout is not None:
         require(type(timeout) is int and 0 < timeout <= 300, "invalid_drain_timeout")
-        workers = _workers(cid)
+        workers = _workers(config)
         require(workers, "gateway_offline")
     restore = root / ("previous-" + old_hash)
     candidate = _write(root, data)
 
     def reload_gateway():
-        docker("exec", cid, "nginx", "-c", mount + "/nginx.conf", "-s", "reload", timeout=10)
+        if host:
+            _systemd_target(config, root)
+            command(["systemctl", "reload", config["unit"]], timeout=10)
+        else:
+            cid, mount = target
+            docker(
+                "exec", cid, "nginx", "-c", mount + "/nginx.conf", "-s", "reload",
+                timeout=10,
+            )
 
     try:
-        docker("exec", cid, "nginx", "-t", "-q", "-c", mount + "/" + candidate.name, timeout=15)
+        if host:
+            command(
+                [config["binary"], "-t", "-q", "-c", str(candidate)], timeout=15
+            )
+        else:
+            cid, mount = target
+            docker(
+                "exec", cid, "nginx", "-t", "-q", "-c", mount + "/" + candidate.name,
+                timeout=15,
+            )
         require(current_hash(config) == old_hash and _hash(_managed(candidate)) == new_hash,
                 "gateway_drift")
         _write(root, old).replace(restore)
@@ -417,7 +693,7 @@ def _switch(root, config, data, expected_hash, timeout=None):
         try:
             reload_gateway()
             if workers:
-                _wait_generation(cid, workers, timeout)
+                _wait_new_generation(config, workers, timeout)
         except Refusal:
             # Rolling back the file alone would leave the live config uncertain.
             try:
@@ -446,17 +722,33 @@ def rollback(config, previous, expected_hash):
     return _activate(config, data, expected_hash)
 
 
-def _workers(cid):
+def _workers(config):
     # Wait for the previous generation to finish all long-lived requests.
+    if config.get("kind") == "systemd":
+        master = _systemd_target(config, _directory(config))
+        rows = command(["ps", "-o", "pid=", "--ppid", str(master)], timeout=10)
+        return {
+            int(pid) for pid in rows.split() if pid.isdigit()
+        }
+    cid, _ = _target(config, _directory(config))
     rows = docker("top", cid, "-eo", "pid,args", timeout=10)
     return set(re.findall(r"(?m)^\s*(\d+)\s+nginx: worker process\b", rows))
 
 
-def _wait_generation(cid, old, timeout):
+def _wait_generation(config, old, timeout):
     deadline = time.monotonic() + timeout
     while True:
-        current = _workers(cid)
+        current = _workers(config)
         if current and not current.intersection(old):
+            return
+        require(time.monotonic() < deadline, "drain_timeout")
+        time.sleep(0.2)
+
+
+def _wait_new_generation(config, old, timeout):
+    deadline = time.monotonic() + timeout
+    while True:
+        if _workers(config).intersection(old):
             return
         require(time.monotonic() < deadline, "drain_timeout")
         time.sleep(0.2)
@@ -480,18 +772,17 @@ def drain(config, address):
             yield
             require(current_hash(config) == before, "gateway_drift")
             return
-        cid, _ = _target(config, root)
-        old = _workers(cid)
+        old = _workers(config)
         require(old, "gateway_offline")
         result = _switch(root, config, drained, before)
         try:
-            _wait_generation(cid, old, timeout)
+            _wait_generation(config, old, timeout)
             yield
         finally:
             try:
-                workers = _workers(cid)
+                workers = _workers(config)
                 _switch(root, config, original, result["digest"])
                 require(current_hash(config) == before, "gateway_drift")
-                _wait_generation(cid, workers, timeout)
+                _wait_generation(config, workers, timeout)
             except (Refusal, OSError):
                 raise Refusal("outcome_unknown") from None

@@ -111,11 +111,39 @@ ops get_operation '{"plan_ref":"REPLACE_B"}'
 
 1. 源文件由目标 OIC 读取。先核对制品和代码，目标机通过本机信任配置批准具体来源和摘要。DevOps 没有更改该信任表的接口。
 2. OIS 授予独立部署者 `oic-studio` 所需的管理成员，另通过 `instance_grants` 指定业务实例和动作白名单。管理器只向指定的 `channel / oic / action` 发起请求。发布需要清单声明、目标信任、管理权限和可发布范围同时满足。
+
+OIC Bundle 使用同一审批边界，但 `package` 必须写成 `bundle:<code>`。此时站点额外提供 `bundle_packages`（完整成员包列表）和 `inputs`（Bundle 自身声明的初始化输入）；`instance` 与 `service` 只描述 Bundle 清单直接声明的管理实例，不得把托管子实例伪装成独立部署单元。`plan_install` 不接收单包的 `instance` 或 `service` 覆盖。
+
+同一台机器上的既有 OIC 也可使用 `local` 绑定，由 Manager 通过受控的本机 CLI 操作；CLI 可以由部署包装为受审计的 `docker exec`，但站点仍须使用 Host、channel、包、实例和不可变制品的精确绑定。首次接入已安装包时必须给单元配置 `adoption: {"sha256":"…","revision":"…"}`，且首次 `apply` 的制品目录摘要、包来源、实例 owner 和实时 revision 全部一致。它只登记现有状态，不会补写 Service、改配置或重启实例；未显式配置或任一指纹不符都会拒绝。之后通过同一站点版本升级，不得手工编辑 OIC 或 Manager 的接收记录。
+
+本机 Bundle 使用相同 `local` 绑定与 adoption 机制，`releases` 指向 `bundle.yaml`。升级仍以 `upgrade_instances` 审批整个受影响集合，但只停止 Bundle 声明的 local 管理实例，由其正常释放托管子实例，绝不单独停止 `manager:*` 子实例。当前本机 Bundle 支持 apply/probe/start/stop/restart；卸载继续走人工审核的 Workspace 交接，避免把业务工作区误当普通包删除。
+
+Bundle 升级先核对 dry-run 的成员包和全部待停实例。站点必须用 `upgrade_instances` 明确批准这次计划允许停止的管理实例及托管子实例；出现任何额外实例都会在停止前拒绝。卸载只移除 Bundle 管理实例和 Bundle 记录，OIC 保留成员包及工作区文件，不递归删除业务数据。离线 Bundle 暂不支持 `registry_releases`，以免把 Bundle 审批与子包 Registry 来源混为一谈。
 3. 安装时绑定预检返回的计划并核对实例。升级先预览，独占包和对应实例才可切换。完成后重新读取版本、就绪、登记与发布状态。旧版和新版记录需同时保留，撤销上版授权后无法再回滚到它。
 4. 独立消费者取得业务授权并刷新服务目录后再调用，管理授权与业务授权分开。One 沙箱生成的项目仍需上述交接。示例见 [OIS 与 OIC 实测](../tests/oi_release.py)。
 
+## 登记服务来源
+
+`discover` 与 `status` 为 Compose 子服务和 OIApp 单元返回 `unit_versions`，每项带 `kind`（`compose` / `oiapp` / `bundle`）、不可变 `digest`、清单里的包 `version`，以及 `repository`、`commit` 和 `provenance_status`。部署自身的 `version` 是发布快照，不是子服务版本；子服务行绝不回退到它。
+
+仓库与提交来自站点登记，并按不可变制品摘要绑定：Compose 用镜像 ID（`sha256:…`），OIApp 用 ZIP SHA-256。用 `devops.py` 登记：
+
+```sh
+python3 -B devops.py --state /srv/ops/state provenance <project> records.json --verify-github
+```
+
+`records.json` 以单元名为键，每项含 `digest`、`repository`（GitHub HTTPS 仓库 URL）、可选 `commit`（40 位提交）、`version`、`source_path`、`package_sha256`（OIC 自身包摘要，用于与运行实例交叉核对）与 `note`（部署补丁、平台内置制品等必要说明）。命令要求无 pending 操作，且每个 `digest` 必须属于该项目当前运行中的 release；`--verify-github` 还会通过公开 GitHub API 核对提交号，任何不一致都拒绝写入。同一摘要只能登记一次相同内容，重新登记不同内容会报 `provenance_conflict`。
+
+OIApp 单元另带 `host`/`channel`，用于区分同一包名在不同 OIC 上的实例；Bundle 标 `kind=bundle` 并附 `members`，不当作单个 OIApp。清单缺少版本时留空，绝不把摘要填进 `version`。详情页按当前服务过滤 `unit_versions`；同一仓库内的多个 OIApp 仍各有一条独立记录，不要在单服务详情里混合展示其他单元。
+
+状态含义：`verified` 为仓库与提交均已绑定该摘要；`partial` 为只有仓库（例如仅由镜像标签证明来源的第三方镜像），界面显示“无源码提交”；`unverified` 为尚未登记，界面显示“未溯源”。无法核实的归属不要猜测，先补齐仓库迭代记录再登记。
+
 ## 组合、维护与限制
 
+- 已接管的 Compose 组合需要调整环境或服务名时，使用同一 bundle 的
+  `python3 -B bundle.py --state /srv/ops/state --bundle /srv/ops/bundle --expect <rollout-sha256> --project <project> --environment <environment> --name <slot> --rehome`。
+  该命令只移动站点配置和 deployment 记录，不启动、停止或重建容器；要求目标空位、无 pending、
+  来源为 `compose`、旧位置标记 `adopt_only`，且 bundle 的服务序列和状态标记与当前 release 完全一致。
 - [One 集群工具](https://github.com/wyw-ai/loom-oi-server-kit/tree/main/deploy/one-cluster) 负责引导、锁定、入口和业务验收。初次接管检查 6 个实际副本和发布清单。普通滚动只切换声明内的服务。对单写实例的替换另走 Kit 停写、加密备份、重启、健康复核和 `import_maintenance`。该交接注销跨检查点的普通回滚，旧数据要走离线恢复。
 - 同站点使用 PostgreSQL 执行锁和本机目录锁，数据库断开时本地锁仍保护正在运行的操作。跨主机接管需另行核对现场。源与站点配置必须由维护者保护。原生程序、专用沙盒、外部备份和构建可由受信任的站点适配器实现。依赖匹配和配额检查已实现，通用桌面供应、跨机租约和所有上游自动升级尚未验收。
 - `set_policy` 配合 slot 中的 `monitor` 执行周期检查。监测身份单独授权，连续失败达到阈值、策略允许且有健康前版时才能自动回退。窗口为 UTC 小时。维护作业同样保留受理与执行记录。只允许清理预检列出且已失去引用的受管制品。

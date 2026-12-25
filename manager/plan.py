@@ -1,6 +1,6 @@
 """Build the same immutable proposal for preview, acceptance and the first executor step."""
 
-from manager import routing
+from manager import ingress, routing
 from manager.state import now
 from providers.runtime import config_for, resolve, root_for
 from sdk.contract import Refusal, digest, new, require
@@ -42,6 +42,8 @@ def proposal(db, site, grant, action, args, *, project_record=None):
     dep = members.get(existing)
     if existing:
         require(dep and grant.sees(dep), "not_found")
+    if dep and action != "set_ingress":
+        require(not ingress.infrastructure(site, dep), "infrastructure_managed")
     project = dep["project"] if dep else args["project"]
     envname = dep["environment"] if dep else args.get("environment")
     info = dict(project=project)

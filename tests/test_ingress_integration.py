@@ -53,6 +53,7 @@ class IngressIntegration(unittest.TestCase):
         policy = dict(
             domains=["*.apps.example.com", "*.example.net"],
             endpoints=["web"],
+            endpoint_services={"web": "polaris-music"},
             default_access="public",
             probe=dict(contains="music"),
         )
@@ -121,6 +122,7 @@ class IngressIntegration(unittest.TestCase):
     def test_publish_alias_stop_upgrade_and_withdraw(self):
         available = self.ask("status", dict(target=dict(environment="team")))
         self.assertIn("bj", available["network"]["edges"])
+        self.assertEqual(available["network"]["services"], ["web → polaris-music"])
         baseline = self.active.read_bytes()
         plan = self.preflight("publish", **self.publish)
         self.assertEqual(plan["state"], "ready", plan)
@@ -132,6 +134,19 @@ class IngressIntegration(unittest.TestCase):
         self.assertEqual(initial["ingress_status"], "verified")
         self.assertEqual(initial["public_checks"][0]["business"], "passed")
         self.assertEqual(initial["ingress"][0]["endpoint"], "web")
+        self.assertEqual(initial["ingress"][0]["service"], "polaris-music")
+        self.assertEqual(initial["routes"][0]["service"], "polaris-music")
+        self.assertEqual(initial["public_checks"][0]["services"], ["polaris-music"])
+        self.assertEqual(
+            initial["public_checks"][0]["requests"][0]["service"], "polaris-music"
+        )
+        self.assertEqual(
+            self.matches(self.host)[0]["route_services"], ["polaris-music"]
+        )
+        active = self.active.read_text()
+        self.assertIn("# loom-service polaris-music", active)
+        self.assertIn("$loom_service", active)
+        self.assertIn("proxy_set_header X-Loom-Service polaris-music;", active)
         self.assertEqual(
             self.matches(self.host)[0]["deployment"], self.target["deployment"]
         )
@@ -189,6 +204,22 @@ class IngressIntegration(unittest.TestCase):
         self.assertEqual(blocked["code"], "domain_conflict")
         self.assertEqual(self.active.read_bytes(), previous)
         self.assertEqual(len(self.db.all("deployment")), 1)
+
+    def test_infrastructure_owner_is_not_a_managed_service(self):
+        self.start()
+        policy = self.trial.site["environments"]["team"]["ingress"]["projects"]["demo"]
+        policy["infrastructure"] = True
+        policy["display_name"] = "Site Ingress"
+        self.trial.write()
+        blocked = self.preflight("change_runtime", **self.target, intent="stop")
+        self.assertEqual(blocked["code"], "infrastructure_managed")
+        allowed = self.preflight(
+            "set_ingress", **self.target, add=[dict(domain=self.alias)]
+        )
+        self.assertEqual(allowed["state"], "ready")
+        item = self.matches(self.host)[0]
+        self.assertTrue(item["infrastructure"])
+        self.assertEqual(item["name"], "Site Ingress")
 
     def test_public_probe_retry_survives_restart_without_redeploy(self):
         from manager.routing import reconcile

@@ -48,18 +48,73 @@ def path(value):
     return value
 
 
+def redirect_path(value):
+    """A normalized ingress path, optionally retaining one trailing slash."""
+    require(
+        isinstance(value, str)
+        and len(value) <= 1024
+        and (value == "/" or re.fullmatch(r"(?:/[a-zA-Z0-9._~-]+)+/?", value)),
+        "invalid_redirect",
+    )
+    base = value[:-1] if value.endswith("/") and value != "/" else value
+    require(
+        not {".", ".."}.intersection(base.split("/")) and base == path(base),
+        "invalid_redirect",
+    )
+    return value
+
+
 def validate_endpoints(endpoints, units):
     require(type(endpoints) is dict, "invalid_endpoints")
     default = False
     for name, item in endpoints.items():
         label(name)
-        fields(item, "unit protocol port health", "default")
+        fields(
+            item,
+            "unit protocol port health",
+            "default service tls_name proxy_prefix body_limit read_timeout send_timeout "
+            "redirect_to exact_redirect_to plain_fallback exact_only prefix_only",
+        )
         require(label(item["unit"]) in units, "unknown_endpoint_unit")
+        if "service" in item:
+            label(item["service"])
         require(item["protocol"] in ("http", "https", "websocket"), "invalid_protocol")
         require(
             type(item["port"]) is int and 1 <= item["port"] <= 65535, "invalid_port"
         )
         path(item["health"])
+        tls_name = item.get("tls_name")
+        if tls_name is not None:
+            require(
+                item["protocol"] == "https"
+                and isinstance(tls_name, str)
+                and re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", tls_name),
+                "invalid_tls_name",
+            )
+        prefix = item.get("proxy_prefix")
+        if prefix is not None:
+            require(
+                prefix != "/" and not prefix.endswith("/") and prefix == path(prefix),
+                "invalid_proxy_prefix",
+            )
+        for key in ("body_limit", "read_timeout", "send_timeout"):
+            value = item.get(key)
+            if value is not None:
+                require(type(value) is int and value > 0, "invalid_endpoint_" + key)
+        redirect = item.get("redirect_to")
+        if redirect is not None:
+            redirect_path(redirect)
+        redirect = item.get("exact_redirect_to")
+        if redirect is not None:
+            redirect_path(redirect)
+        fallback = item.get("plain_fallback", False)
+        require(type(fallback) is bool, "invalid_plain_fallback")
+        require(not fallback or prefix is not None, "invalid_plain_fallback")
+        exact_only = item.get("exact_only", False)
+        prefix_only = item.get("prefix_only", False)
+        require(type(exact_only) is bool and type(prefix_only) is bool,
+                "invalid_path_shape")
+        require(not exact_only or not prefix_only, "invalid_path_shape")
         require(type(item.get("default", False)) is bool, "invalid_default")
         if item.get("default"):
             require(not default, "ambiguous_endpoint")
@@ -164,6 +219,33 @@ def _backends(project, values):
     return [dict(item) for item in values]
 
 
+def _service(project, endpoints, endpoint):
+    """Resolve the operator-assigned logical service for a declared endpoint."""
+    mapping = project.get("endpoint_services", {})
+    require(type(mapping) is dict, "invalid_endpoint_service")
+    approved = _names(project.get("endpoints", []))
+    for name, service in mapping.items():
+        require(name in endpoints, "unknown_endpoint")
+        require(name in approved, "unknown_endpoint")
+        label(service)
+    service = mapping.get(endpoint) or endpoints[endpoint].get("service") or endpoint
+    label(service)
+    return service
+
+
+def infrastructure(site, dep):
+    """Whether a deployment only owns shared ingress configuration."""
+    return (
+        site.get("environments", {})
+        .get(dep.get("environment"), {})
+        .get("ingress", {})
+        .get("projects", {})
+        .get(dep.get("project"), {})
+        .get("infrastructure")
+        is True
+    )
+
+
 def _route(site, dep, project, endpoints, item, grant, existing=None):
     host = domain(item["domain"])
     require(_scope(project.get("domains", []), host), "domain_denied")
@@ -208,6 +290,7 @@ def _route(site, dep, project, endpoints, item, grant, existing=None):
         domain=host,
         path=prefix,
         endpoint=endpoint,
+        service=_service(project, endpoints, endpoint),
         access=access,
         edges=edges,
         strategy=strategy,

@@ -72,6 +72,7 @@
 
 1. 按[管理器安装说明](running.md)初始化独立站点，维护 `site.json`。将前一节的网络配置与下面的环境片段合并。模板示例用独立 Docker 网络 `polaris-b-devops`。管理员预先创建该网络，确保数据库和管理端口不会暴露给业务项目。
 2. 在管理器目录执行 `python -B devops.py --state "$STATE" init-gateway`。只生成拒绝未知入口的初始 Nginx 配置，不覆盖在用文件。用经核验的 Nginx 1.28 或更新版本容器，命名为 `gateway.container`，加入相同业务网络。把整个 `gateway.directory` 只读挂载到 `/etc/loom-gateway`，以 `nginx -c /etc/loom-gateway/nginx.conf -g 'daemon off;'` 运行。网关校验实际容器、挂载和配置摘要，先检测语法，再平滑切换。不挂载 Docker socket。
+   不用容器时，把 `gateway.kind` 设为 `systemd`，并给出 `gateway.unit`、`gateway.binary` 和 `/run/` 下的 `gateway.pid_file`。用同一个 Nginx 版本创建专用 systemd service，`ExecStart` 固定为 `nginx -c <gateway.directory>/nginx.conf`，`ExecReload` 先走同一配置的 reload。执行器校验 unit 活性、主进程命令行、配置路径和 worker 代次，然后 `systemctl reload`。站点不得把系统默认 nginx.service 或别的业务 unit 复用为 DevOps 网关。
 3. 公网节点可先离线。已具备 HTTPS 的公网网关按主机名将请求转发到 FRPS 仅回环监听的业务回源端口，保留 Host。若用 Caddy 按需签证，在本地网关指定 `ask_host` 为保留的专用主机名。公网侧只给本机证书服务提供反代，将其请求保留查询串转发到隧道的 `/authorize` 并设置该 Host。外部流量禁止使用此 Host，只准入本站域名，校验 Host 与 SNI 一致。只批准已登记的精确域名。泛域名证书应由独立的证书服务管理。
 4. 站点授权给调用者的环境、项目、部署之外，还要允许 `set_ingress` 并指定 `domains`、`endpoints` 和 `edges`。创建或扩大入口同时需要发布与入口授权。业务项目只声明逻辑端点，不能通过参数指定上游 IP、主机目录、凭据或 Docker 选项。
 
@@ -99,6 +100,7 @@
           "music": {
             "domains": ["music.apps.example.com"],
             "endpoints": ["web"],
+            "endpoint_services": {"web": "music"},
             "default_access": "public",
             "groups": {"default": ["blue", "green"], "blue": ["blue"], "green": ["green"]},
             "probe": {"path": "/", "contains": "Music"}
@@ -121,6 +123,8 @@ Docker 副本模式每个受管单元对应一个 HTTP、HTTPS 或 WebSocket 端
 发布时附上 `"ingress":[{"domain":"music.apps.example.com"}]`。管理器从 [manifest](spec/reference/ingress.md#endpoint) 读取唯一或默认端点。后续可在管理台用域名反查，使用 `set_ingress` 调整别名、路径或分流。[调用示例](spec/reference/ingress.md#change)中的所有改动都要预检。同一网关的变更串行执行。先通过探针再纳入副本，更新共享网关时检查其他部署配置未漂移。
 
 本地发布成功并不保证公网可用。以 `status` 的 `routes` 和 `public_checks` 读取最新观测，`get_operation` 保留当时的结果。已启动 FRPC 的持续重连与业务代理都不依赖后台查询。管理器运行时约每 15 秒重试未就绪的地址，已验证的地址约每 3 分钟重验。仅通过验证的域名有 URL。站点探针验证 DNS 和各节点的 TLS，再用相同域名与指定地址发送业务 GET，核对网关注入的 `X-Loom-Route`、状态码及配置的响应标记。认证入口须先验证匿名请求返回 401，再使用站点 `probe.authorization_file` 中的 Basic 认证头验证业务。密钥文件只对站点开放，禁止放入项目或请求参数。
+
+每条路由由站点派生 `service`。网关配置用 `# loom-service` 标记、`$loom_service` 访问日志和内部 `X-Loom-Service` 头记录它；DNS 计划、命令适配器的 `desired` 和业务探针回执携带共享记录关联的服务清单。探针会先核对这份清单，发现漂移时在发起公网请求前阻塞。
 
 ## 管理 DNS
 
@@ -151,7 +155,7 @@ Docker 副本模式每个受管单元对应一个 HTTP、HTTPS 或 WebSocket 端
 
 DNS、证书或线路条目都可使用 `kind: command`。在管理员配置中指定固定 `argv` 列表，按需用 `env` 列出额外环境变量名，线路仍需 `purpose: business`。执行器不拼装 shell 字符串，不向脚本转发管理数据库地址。默认超时 30 秒，最长 180 秒。
 
-脚本读取标准输入的一份 JSON。字段包括 `action`、`kind`、`ref`、`host`、`desired`。线路的 `host` 为空，证书与线路要求 `{"state":"ready"}`。DNS 的 `desired` 包含 `edges` 和 `strategy`，空节点列表表示撤销本条受管记录。脚本用引用查找自己的详细配置和历史快照。
+脚本读取标准输入的一份 JSON。字段包括 `action`、`kind`、`ref`、`host`、`desired`。线路的 `host` 为空，证书与线路要求 `{"state":"ready"}`。DNS 的 `desired` 包含 `edges`、`strategy` 和 `services`，空节点列表表示撤销本条受管记录。脚本用引用查找自己的详细配置和历史快照。
 
 | 操作 | 脚本职责 |
 | --- | --- |

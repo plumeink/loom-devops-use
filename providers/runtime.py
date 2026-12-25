@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 
 from providers import oic
 from sdk.contract import Refusal, compact, digest, label, loads, require
-from sdk.manifest import inside, manifest, sha, snapshot
+from sdk.manifest import inside, manifest, sha, snapshot, validate_endpoints
 
 
 def command(argv, timeout=120, stdin=None):
@@ -39,6 +39,14 @@ def command(argv, timeout=120, stdin=None):
 
 def docker(*args, timeout=120):
     return command(["docker", *args], timeout)
+
+
+def compose_argv():
+    try:
+        command(["docker", "compose", "version"], timeout=5)
+    except Refusal:
+        return ["docker-compose"]
+    return ["docker", "compose"]
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -102,7 +110,12 @@ def resolve(site, project, revision):
         spec = dict(
             sequence=seq,
             compose=roll,
-            document={"maintenance": {"on_failure": "rollback"}},
+            document={
+                "maintenance": {"on_failure": "rollback"},
+                "endpoints": validate_endpoints(
+                    roll.get("endpoints", {}), {label(name): {} for name in seq}
+                ),
+            },
         )
     else:
         spec = manifest(root, project["manifest"], project["project"])
@@ -144,7 +157,7 @@ def image_id(image):
 
 def composition(root, roll):
     return [
-        "compose",
+        *compose_argv(),
         "--env-file",
         os.devnull,
         "--project-name",
@@ -161,7 +174,7 @@ def build(site, release):
     if "compose" in spec:
         roll = spec["compose"]
         inspected = loads(
-            docker(*composition(root, roll), "config", "--format", "json")
+            command([*composition(root, roll), "config", "--format", "json"])
         )
         for step in roll["steps"]:
             unit = step["service"]
@@ -292,10 +305,11 @@ def config_for(env, ref, release):
                 "probe_missing",
             )
         elif unit["provider"] == "oic" and conf.get("local"):
-            from providers import local_oic
+            from providers import local_bundle, local_oic
             item = doc["artifacts"][unit["artifact"]]
             require(item["source"] == "offline", "package_not_approved")
-            local_oic.validate(conf, item["package"], item["version"])
+            provider = local_bundle if item["package"].startswith("bundle:") else local_oic
+            provider.validate(conf, item["package"], item["version"])
         elif unit["provider"] == "oic" and conf.get("url"):
             item = doc["artifacts"][unit["artifact"]]
             require(item["source"] == "offline", "package_not_approved")
@@ -333,14 +347,14 @@ def action(site, slot, dep, release, name, intent, key):
         root = root_for(site, release)
         args = composition(root, roll)
         if intent == "stop":
-            docker(*args, "stop", name)
+            command([*args, "stop", name])
         elif intent == "undeploy":
-            docker(*args, "rm", "-s", "-f", name)
+            command([*args, "rm", "-s", "-f", name])
         else:
             step = next(s for s in roll["steps"] if s["service"] == name)
             if intent != "probe":
                 flags = ["--force-recreate"] if intent == "restart" else []
-                docker(
+                command([
                     *args,
                     "up",
                     "-d",
@@ -351,8 +365,8 @@ def action(site, slot, dep, release, name, intent, key):
                     "--wait",
                     *flags,
                     name,
-                )
-            actual = docker(*args, "ps", "-q", name)
+                ])
+            actual = command([*args, "ps", "-q", name])
             require(
                 actual
                 and docker("inspect", "-f", "{{.Image}}", actual) == step["image"],
@@ -407,12 +421,13 @@ def action(site, slot, dep, release, name, intent, key):
         )
         probe(conf["url"], slot.get("wait", 12))
     elif unit["provider"] == "oic" and conf.get("local"):
-        from providers import local_oic, official_apps
+        from providers import local_bundle, local_oic, official_apps
         item = spec["document"]["artifacts"][unit["artifact"]]
         require(artifact == item["version"], "package_changed")
         if "local_service" in slot:
             official_apps.before_action(site, slot, dep, release, intent)
-        local_oic.reconcile(conf, intent, item["package"], artifact)
+        provider = local_bundle if item["package"].startswith("bundle:") else local_oic
+        provider.reconcile(conf, intent, item["package"], artifact)
         if "local_service" in slot and intent not in ("stop", "undeploy"):
             official_apps.check_ready(slot)
     elif unit["provider"] == "oic" and conf.get("url"):

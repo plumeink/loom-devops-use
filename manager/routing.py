@@ -5,7 +5,7 @@ import hashlib
 from manager import ingress
 from manager.state import now
 from providers import checks, gateway, network, replicas
-from sdk.contract import Refusal, require
+from sdk.contract import Refusal, label, require
 
 
 def catalog(site, name, grant):
@@ -17,8 +17,20 @@ def catalog(site, name, grant):
         if grant.has("projects", k)
     ]
     zones, edges, endpoints, tunnels = set(), set(), set(), set()
+    services = {}
     for project in allowed:
         endpoints.update(e for e in project["endpoints"] if grant.has("endpoints", e))
+        assignments = project.get("endpoint_services", {})
+        require(type(assignments) is dict, "invalid_endpoint_service")
+        approved = ingress._names(project.get("endpoints", []))
+        require(set(assignments) <= approved, "unknown_endpoint")
+        for service in assignments.values():
+            label(service)
+        for endpoint in project["endpoints"]:
+            if grant.has("endpoints", endpoint):
+                service = assignments.get(endpoint) or endpoint
+                label(service)
+                services[endpoint] = service
         for pattern in project["domains"]:
             if pattern == "*":
                 continue
@@ -45,6 +57,9 @@ def catalog(site, name, grant):
         zones=sorted(zones),
         edges=sorted(edges),
         endpoints=sorted(endpoints),
+        services=[
+            endpoint + " → " + services[endpoint] for endpoint in sorted(services)
+        ],
         tunnels=sorted(tunnels),
     )
 
@@ -84,6 +99,7 @@ def paths(site, dep):
             domain=r["domain"],
             path=r["path"],
             endpoint=r["endpoint"],
+            service=r.get("service", r["endpoint"]),
             members=members,
             edges=r["edges"],
             tunnels=[],
@@ -139,7 +155,22 @@ def _targets(site, dep, release, route, verify=False):
         pool = [members[k] for k in selected if k in members]
         require(pool, "no_backend_members")
         pools[name] = pool
-    return dict(route, upstreams=pools, protocol=shape["protocol"])
+    result = dict(route, upstreams=pools, protocol=shape["protocol"])
+    for key in (
+        "tls_name",
+        "proxy_prefix",
+        "body_limit",
+        "read_timeout",
+        "send_timeout",
+        "redirect_to",
+        "exact_redirect_to",
+        "plain_fallback",
+        "exact_only",
+        "prefix_only",
+    ):
+        if key in shape:
+            result[key] = shape[key]
+    return result
 
 
 def _snapshot(db, site, dep, release, others, verify=False):
@@ -302,8 +333,15 @@ def observe(site, dep):
         dep["ingress_status"] = "local_only"
         return
     unique = {
-        r["domain"]: {k: r[k] for k in ("domain", "edges", "strategy")} for r in routes
+        r["domain"]: {
+            k: r[k]
+            for k in ("domain", "edges", "strategy")
+        } for r in routes
     }
+    for check in unique.values():
+        check["services"] = sorted(
+            {r.get("service", r["endpoint"]) for r in routes if r["domain"] == check["domain"]}
+        )
     for check in unique.values():
         try:
             rows = network.verify(site, {"checks": [check]})

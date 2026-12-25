@@ -116,6 +116,49 @@ class IngressPlanning(unittest.TestCase):
             self.add()
         self.add(endpoint="web")
 
+    def test_gateway_compatibility_endpoint_metadata(self):
+        compat = dict(
+            self.web,
+            protocol="https",
+            tls_name="ois",
+            proxy_prefix="/webui",
+            body_limit=512 * 1024**2,
+            read_timeout=120,
+            send_timeout=3600,
+            redirect_to="/",
+            exact_redirect_to="/api/",
+            plain_fallback=True,
+            exact_only=True,
+            prefix_only=False,
+        )
+        self.assertEqual(
+            validate_endpoints({"web": compat}, {"server": {}}), {"web": compat}
+        )
+        for edit in (
+            dict(tls_name="ois"),
+            dict(tls_name="OIS"),
+            dict(proxy_prefix="/"),
+            dict(proxy_prefix="/api/"),
+            dict(body_limit=0),
+            dict(read_timeout=-1),
+            dict(send_timeout=True),
+            dict(redirect_to="/api//"),
+            dict(exact_redirect_to="/.."),
+            dict(plain_fallback="on"),
+            dict(exact_only="yes"),
+            dict(prefix_only="yes"),
+            dict(exact_only=True, prefix_only=True),
+        ):
+            item = dict(compat)
+            item["protocol"] = "http"
+            item.update(edit)
+            with self.subTest(edit=edit), self.assertRaises(Refusal):
+                validate_endpoints({"web": item}, {"server": {}})
+        fallback = dict(compat)
+        fallback.pop("proxy_prefix")
+        with self.assertRaisesRegex(Refusal, "invalid_plain_fallback"):
+            validate_endpoints({"web": fallback}, {"server": {}})
+
     def test_host_canonicalization_and_segment_boundaries(self):
         self.assertEqual(domain("音乐.EXAMPLE.COM."), "xn--fjq180p.example.com")
         self.assertTrue(matches("*.example.com", self.host))
@@ -179,6 +222,7 @@ class IngressPlanning(unittest.TestCase):
                     path="/",
                     edges=["bj"],
                     endpoint="web",
+                    service="web",
                     access="public",
                     strategy="single",
                     backends=[dict(group="default", weight=100)],
@@ -198,6 +242,37 @@ class IngressPlanning(unittest.TestCase):
         self.endpoints.pop("web")
         with self.assertRaisesRegex(Refusal, "unknown_endpoint"):
             self.plan()
+
+    def test_service_assignment_is_site_owned_and_unforgeable(self):
+        route = self.plan(add=[dict(domain=self.host)])["ingress"][0]
+        self.assertEqual(route["service"], "web")
+        self.web["service"] = "release-service"
+        route = self.plan(add=[dict(domain=self.host)])["ingress"][0]
+        self.assertEqual(route["service"], "release-service")
+        self.project["endpoint_services"] = {"web": "polaris-ra"}
+        route = self.plan(add=[dict(domain=self.host)])["ingress"][0]
+        self.assertEqual(route["service"], "polaris-ra")
+        with self.assertRaisesRegex(Refusal, "invalid_fields"):
+            self.plan(add=[dict(domain=self.host, service="caller-service")])
+        self.apply(add=[dict(domain=self.host)])
+        with self.assertRaisesRegex(Refusal, "invalid_fields"):
+            self.plan(expected_revision=1, update=[
+                dict(ingress_id=route["ingress_id"], service="other")
+            ])
+        for mapping in (
+            [],
+            {"admin": "service"},
+            {"other": "service"},
+            {"web": ""},
+            {"web": 7},
+        ):
+            with self.subTest(mapping=mapping), self.assertRaises(Refusal):
+                self.project["endpoint_services"] = mapping
+                self.plan()
+        self.project["endpoint_services"] = {"web": "renamed"}
+        changed = self.plan()
+        self.assertTrue(changed["changed"])
+        self.assertEqual(changed["ingress"][0]["service"], "renamed")
 
     def test_actor_and_environment_permissions_intersect(self):
         for key in ("actions", "domains", "edges", "endpoints", "deployments"):

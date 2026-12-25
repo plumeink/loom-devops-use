@@ -15,6 +15,7 @@ endpoints:
     protocol: http
     port: 8080
     health: /health
+    service: music
     default: true
   admin:
     unit: server
@@ -24,6 +25,7 @@ endpoints:
 ```
 
 - 端点名在项目内唯一。`protocol` 指回源协议，可选 `http`、`https`、`websocket`。`port` 为单元内部端口，范围 1 至 65535。`health` 是只读 HTTP 就绪路径，WebSocket 可用握手前的就绪接口。外网业务验收另用获准探针。
+- `service` 是可选逻辑服务标识，缺省用端点名；站点 `endpoint_services` 可按项目覆盖。它只用于 DNS/网关分配和验收证据，不能由入口调用者指定，也不会改变后端选择。
 - 最多声明一个 `default: true`。入口省略 `endpoint` 时使用该端点，或唯一已声明的端点。默认端点未获准时阻塞，不能自动换成另一个端点。多个端点无默认时返回可选引用。
 - Endpoint 只表达服务能力。项目不能自行把管理面、数据库或调试端口公开。部署计划引用本次制品核验过的声明，后续版本删改正在使用的端点时须提出迁移办法，否则预检阻塞。
 
@@ -88,6 +90,8 @@ zones:
 | `backends` | 省略时使用该端点的默认就绪副本组。可指定非空的 `{group, weight}` 列表，引用同一部署端点的已登记组。组不重复且成员不交叉，权重为正整数且总和 100。单组可指向稳定单槽位。多组要求网关支持按权重分流 |
 
 域名、路径和访问策略沿用[匹配规则](../architecture/ingress.md#matching)。服务端生成稳定 `ingress_id`，用 `ingress_revision` 标识一份部署的入口集合。一次成功变更只递增一次。副本 IP 变化、证书续期或健康观测不改变业务意图修订，另记有效配置修订和观测时间。
+
+每条生效路由都带站点派生的 `service`。同一主机的一条 DNS 记录可服务多个路径，因此 DNS 计划与业务探针回执记录受影响服务清单；网关配置为每条路由写入服务标记、访问日志字段和内部 `X-Loom-Service` 头。调用者不能在 `add` 或 `update` 中伪造该字段。
 
 <a id="change"></a>
 
@@ -183,6 +187,7 @@ zones:
     "ingress_id":"ing-music",
     "url":"https://music.apps.canfuu.com/",
     "endpoint":"web",
+    "service":"music",
     "edges":["beijing"],
     "members":["blue","green"],
     "public_check":"passed"
