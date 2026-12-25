@@ -41,6 +41,7 @@ def build(output):
         "bundle.py",
         "requirements.txt",
         "manager/api.py",
+        "manager/updates.py",
         "manager/intake.py",
         "manager/catalog.py",
         "manager/provenance.py",
