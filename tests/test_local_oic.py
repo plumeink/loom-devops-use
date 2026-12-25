@@ -395,6 +395,24 @@ class LocalOIC(unittest.TestCase):
         self.assertEqual(self.effects, [])
         self.assertEqual(loads(receipt.read_bytes()), old)
 
+    def test_forward_adoption_repairs_a_timed_out_upgrade_receipt(self):
+        self.action()
+        receipt, = Path(self.local["state_dir"]).glob("*.json")
+        old = loads(receipt.read_bytes())
+        new, sha, revision = self.externally_install("2")
+        receipt.write_text(compact(dict(
+            old,
+            packages=[dict(digest=new, sha256=sha)],
+            revision=old["revision"],
+        )))
+        self.conf["adoption"] = dict(sha256=sha, revision=revision)
+        self.action("apply", new)
+        self.assertEqual(self.effects, [])
+        record = loads(receipt.read_bytes())
+        self.assertEqual(record["binding"], old["binding"])
+        self.assertEqual(record["packages"], [dict(digest=new, sha256=sha)])
+        self.assertEqual(record["revision"], revision)
+
     def test_redacted_failure(self):
         self.cli.side_effect = None
         self.cli.return_value = subprocess.CompletedProcess([], 1, stderr=b"secret diagnostic")

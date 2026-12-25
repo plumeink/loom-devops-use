@@ -94,7 +94,7 @@ ops get_operation '{"plan_ref":"REPLACE_B"}'
 
 同一个计划只能生成一次操作。断线先查 `get_operation`。值为 `unknown` 时需要核对真实设备和目标版本，禁止直接重放有副作用的变更。旧版可恢复且站点指纹未变化时，维护者可在独占执行权下运行 `python3 -B devops.py --state /srv/ops/state recover OPERATION_ID` 尝试恢复已受影响的副本。失败时暂停。普通单容器替换可能短暂停机。Kit 的组合部署使用独立的入口、多个命名副本和每个副本自己的健康地址。
 
-如果 `unknown` 操作的 `recovery` 为 `verification_failed`，且该操作属于 `publish / deploy / rollback`，维护者已独立核对现场后，可运行 `python3 -B devops.py --state /srv/ops/state abandon OPERATION_ID` 取得该操作当前状态的指纹，再用同一命令传入指纹确认。该命令只把这一条操作改为终态 `failed`，不改 deployment/release 记录，不代替恢复，也不放宽 `unexpected_package`、`wrong_image` 或来源快照校验。之后可更新 slot 的 `adoption` 元数据（已安装包 SHA-256 与实例 revision），并通过正常 DevOps 发布或部署完成 forward adoption；本机 provider 会重新核对包摘要、实例身份、不可变来源树摘要和未变化的 binding 指纹。
+如果 `unknown` 操作的 `recovery` 为 `verification_failed`，且该操作属于 `publish / deploy / rollback`，维护者已独立核对现场后，可运行 `python3 -B devops.py --state <state-dir> abandon OPERATION_ID` 取得该操作当前状态的指纹，再用同一命令传入指纹确认。该命令只把这一条操作改为终态 `failed`，不改 deployment/release 记录，不调用 `release_unused`，不代替恢复，也不放宽 `unexpected_package`、`wrong_image` 或来源快照校验；GitHub 目录槽位仍由后续正常发布或删除流程处理。之后可更新 slot 的 `adoption` 元数据（已安装包 SHA-256 与实例 revision），并通过正常 DevOps 发布或部署完成 forward adoption；本机 provider 会重新核对包摘要、实例身份、不可变来源树摘要和未变化的 binding 指纹。
 
 ## 发布应用
 

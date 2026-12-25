@@ -261,13 +261,15 @@ def _reconcile(conf, intent, package, digest):
     if installed():
         view = call("inspect", package)
         match = recorded(view)
-        if not record or match is None:
+        rows = view.get("instances")
+        row = rows[0] if isinstance(rows, list) and len(rows) == 1 else None
+        stale_revision = record.get("revision") != (row["revision"] if row else None)
+        if intent == "apply" and (not record or match is None or stale_revision):
             adoption = conf.get("adoption")
             require(
                 adoption and intent == "apply",
                 "unexpected_package" if record else "explicit_adoption_required",
             )
-            rows = view.get("instances")
             require(view.get("name") == package and not view.get("registry")
                     and view.get("sha256") == adoption["sha256"]
                     and view.get("source") == str(source)
