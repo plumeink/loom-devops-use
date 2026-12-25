@@ -32,6 +32,8 @@ class LocalOIC(unittest.TestCase):
         self.lost = ""
         self.failed_run = False
         self.service_changes = False
+        self.preview_instances = False
+        self.preview_revision = ""
         cli = patch.object(local_oic.subprocess, "run", side_effect=self.command)
         self.cli = cli.start()
         self.addCleanup(cli.stop)
@@ -86,7 +88,10 @@ class LocalOIC(unittest.TestCase):
             out = dict(host="lab", channel="lab", bundle="", sha256=sha,
                        packages=[pkg], instances=[], installed=False)
             if args[1:] == ["--dry-run"]:
-                pass
+                if self.preview_instances and self.row:
+                    out["instances"] = [dict(
+                        self.row, revision=self.preview_revision or self.row["revision"],
+                    )]
             else:
                 self.assertEqual(args[1:], ["--sha256", sha])
                 self.assertFalse(self.row and self.row["autostart"])
@@ -232,6 +237,7 @@ class LocalOIC(unittest.TestCase):
 
     def test_upgrade_refreshes_a_changed_service_surface(self):
         self.action()
+        self.preview_instances = True
         old_service = dict(name="registry", actions=["one"], auto_publish=False)
         self.row["service"] = old_service
         self.view["service"] = old_service
@@ -240,6 +246,22 @@ class LocalOIC(unittest.TestCase):
         self.assertEqual(self.effects[-4:], ["stop", "upgrade", "remove", "run"])
         self.assertNotEqual(self.row["service"], old_service)
         self.assertTrue(self.row["ready"] and self.row["registered"])
+
+    def test_upgrade_accepts_a_matching_populated_preview(self):
+        self.action()
+        self.preview_instances = True
+        self.action("apply", self.release("2"))
+        self.assertEqual(self.effects[-3:], ["stop", "upgrade", "start"])
+        self.assertTrue(self.row["ready"] and self.row["registered"])
+
+    def test_upgrade_rejects_a_changed_preview_revision_before_stopping(self):
+        self.action()
+        self.preview_instances = True
+        self.preview_revision = "0" * 64
+        before = list(self.effects)
+        with self.assertRaisesRegex(Refusal, "unexpected_plan"):
+            self.action("apply", self.release("2"))
+        self.assertEqual(self.effects, before)
 
     def test_failed_initial_worker_cleans_just_its_instance_and_allows_retry(self):
         self.conf["config"]["state_dir"] = "relative"

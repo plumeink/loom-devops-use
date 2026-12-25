@@ -298,7 +298,8 @@ def _reconcile(conf, intent, package, digest):
                 and not plan["bundle"] and len(plan["packages"]) == 1
                 and plan["packages"][0]["name"] == package and plan["packages"][0]["sha256"] == sha
                 and plan["packages"][0]["source"] == str(source)
-                and not plan["instances"],
+                and (not plan["instances"] or [i["revision"] for i in plan["instances"]]
+                     == ([row["revision"]] if row else [])),
                 "unexpected_plan")
         require(snapshot(source.parent) == digest, "source_changed")
         if row and row["autostart"]:
