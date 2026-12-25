@@ -63,10 +63,10 @@ class Delivery(unittest.TestCase):
             )
             with ZipFile(base / "out" / "loom-devops.zip") as z:
                 self.assertEqual(
-                    set(z.namelist()), {"app.yaml", "worker.py", "services.json"}
+                    set(z.namelist()), {"app.yaml", "worker.py"}
                 )
                 self.assertEqual(len(json.loads(z.read("app.yaml"))["actions"]), 21)
-                self.assertEqual(len(json.loads(z.read("services.json"))), 5)
+                self.assertEqual(len(json.loads(z.read("app.yaml"))["actions"]), 21)
                 z.extractall(base / "app")
             # The OIApp remains usable with only the Python standard library.
             ready = subprocess.check_output(
@@ -109,7 +109,7 @@ class Delivery(unittest.TestCase):
             instance="instance",
             package="app",
             releases={digest: "/reviewed/app.zip"},
-            service={"name": "count", "actions": ["count"]},
+            exports={"actions": ["count"]},
         )
         approved(target, "app", digest)
         for conf, name, sha in [

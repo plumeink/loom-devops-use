@@ -1,10 +1,8 @@
 """OIC entry point packaged alongside the official Chat service and worker."""
 
-from contextlib import closing
 import json
 import os
 from pathlib import Path
-import sqlite3
 import sys
 import threading
 
@@ -31,17 +29,20 @@ def main():
     first = json.loads(sys.stdin.readline())
     worker.require(first["type"] == "start" and first["protocol"] == 1)
     config = first["config"]
-    coverage = Path(config["db"])
-    database = coverage.with_name("chat.sqlite")
-    worker.require(coverage.resolve() != database.resolve())
+    # Official instances must never inherit a database or stream from the host.
+    worker.require("db" not in config and Path(config["database_url_file"]).is_absolute()
+                   and Path(config["redis_url_file"]).is_absolute())
+    redis_url = worker.service_url(config, "redis_url_file", "LOOM_REDIS_URL", ("redis://", "rediss://"))
+    stream = config["redis_stream"]
+    worker.require(isinstance(stream, str) and stream.strip())
     server.actor(config["actor"])
     adapter = worker.Adapter(config)
+    database = adapter.database
     token = adapter.token.read_text(encoding="ascii").strip()
     authorities = server.authorities(config["actor"]["issuer"], token, None)
 
     # Retain the worker's exclusive view lock for the whole HTTP lifetime.
-    with closing(sqlite3.connect(f"{adapter.path}.{adapter.view}.owner", timeout=0)) as owner:
-        owner.execute("BEGIN IMMEDIATE")
+    with adapter.owner():
         # Bind our own socket before Adapter.run can announce ready or send
         # credentials. Only the adapter writes frames to OIC's stdout.
         with LocalChat(("127.0.0.1", adapter.port), server.Handler) as http:
@@ -50,17 +51,18 @@ def main():
             http.authorities = authorities
             http.available = threading.Condition()
             http.stopping = threading.Event()
-            listener = threading.Thread(target=http.run)
-            listener.start()
-            try:
-                adapter.run()
-            finally:
-                adapter.end.set()
-                http.stopping.set()
-                with http.available:
-                    http.available.notify_all()
-                http.shutdown()
-                listener.join()
+            with server.event_bus(http, redis_url, stream):
+                listener = threading.Thread(target=http.run)
+                listener.start()
+                try:
+                    adapter.run()
+                finally:
+                    adapter.end.set()
+                    http.stopping.set()
+                    with http.available:
+                        http.available.notify_all()
+                    http.shutdown()
+                    listener.join()
 
 
 if __name__ == "__main__":

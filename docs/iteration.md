@@ -23,8 +23,8 @@
       "arch": "amd64",
       "registry": {
         "name": "studio", "url": "https://registry.example.org", "ois_id": "ois_issuer",
-        "channel": "store", "instance": "registry", "service": "registry",
-        "write_service": "release", "token_env": "LAB_PUBLISH", "read_token_env": "LAB_READ",
+        "channel": "store", "instance": "registry", "instance_ref": "inst-replace-with-authorized-reference",
+        "token_env": "LAB_PUBLISH", "read_token_env": "LAB_READ",
         "publisher": "team", "source": "studio", "store": "approved",
         "artifact_origin": "https://packages.example.org"
       },
@@ -45,9 +45,9 @@
 }
 ```
 
-1. 在可信 OIC 上安装 [Registry](https://github.com/wyw-ai/loom-oi/blob/main/apps/registry/app.yaml)。私有 `registry` Service 仅发布 search_packages 与 resolve_package，另一个 `release` 仅发布 publish_package。用 OIS 的发布 Service 身份绑定 Registry 的 publishers，例如 `{"consumer:release:LAB_PUBLISH":"team"}`，登记 source 与 artifact_origins。应用 ZIP 用管理器自带的私有只读文件目录分发。启动 `python3 -B devops.py --state /srv/ops artifacts --port 8851`。它只监听回环并提供已批准的 /摘要.zip，读取时复核摘要。多机部署需给它配允许 Registry 与目标机读取的专网 HTTPS 反向代理。不要将其公开。这一适配使用内容寻址目录生成 file_ref，未连独立 File Store 服务。
-2. 在目标 OIC 配置 management.registries 与 registry_credentials，使用独立的只读权限。执行 `oic --config oic.yaml registry add studio https://registry.example.org`。设备与 OIS 仅开放 get_host、list_apps、inspect_app、plan_install、install_app、start_instance、stop_instance、upgrade_app 给管理者。允许 work 通道发布 pulse-use，LAB_USE 只作业务调用。设备的来源信任仍由设备管理员独立核准。
-3. 选用 RA 时，agent 应已属于配置中的 owner，通过 RA 标准接入方式绑定目标 OIS 并具有业务连接。RA 管理身份按部署隔离。配置只增加 action 指向的一个授权成员，保留其它成员及默认选择。为 `ra` 填入额外字段 `session` 可选入一个已存在的会话，核验也仅认此会话。省略该字段时保留所有旧会话的选择，授权主体可在新会话中明确选择该 Service。省略整个 ra 段时只验证直接业务调用。
+1. 在可信 OIC 上安装 [Registry](https://github.com/wyw-ai/loom-oi/blob/main/apps/registry/app.yaml)。将 Registry 的实例引用填入 `instance_ref`。在同一实例上分别授予查询身份 search_packages 和 resolve_package，发布身份只授予 publish_package。用发布身份绑定 Registry 的 publishers，例如 `{"consumer:<instance_ref>:LAB_PUBLISH":"team"}`，登记 source 与 artifact_origins。应用 ZIP 用管理器自带的私有只读文件目录分发。启动 `python3 -B devops.py --state /srv/ops artifacts --port 8851`。它只监听回环并提供已批准的 /摘要.zip，读取时复核摘要。多机部署需给它配允许 Registry 与目标机读取的专网 HTTPS 反向代理。不要将其公开。这一适配使用内容寻址目录生成 file_ref，未连独立 File Store 服务。
+2. 在目标 OIC 配置 management.registries 与 registry_credentials，使用独立的只读权限。执行 `oic --config oic.yaml registry add studio https://registry.example.org`。设备与 OIS 仅开放 get_host、list_apps、inspect_app、plan_install、install_app、start_instance、stop_instance、upgrade_app 给管理者。为 work 通道的目标实例配置 LAB_USE 业务动作授权。设备的来源信任仍由设备管理员独立核准。
+3. 选用 RA 时，agent 应已属于配置中的 owner，通过 RA 标准接入方式绑定目标 OIS 并具有业务连接。RA 管理身份按部署隔离。配置只增加 action 指向的一个授权成员，保留其它成员及默认选择。为 `ra` 填入额外字段 `session` 可选入一个已存在的会话，核验也仅认此会话。省略该字段时保留所有旧会话的选择，授权主体可在新会话中明确选择该 实例。省略整个 ra 段时只验证直接业务调用。
 4. 将 `/srv/ops/receipts/music` 只读挂入实验容器 `/receipts`。可提前创建该专用目录，不要挂载管理目录或其他项目回执。回执只含原请求、版本、摘要、阶段、最后事件及时间。等待 RA 复核时还有工具名与公开核验输入。它是站点操作时生成的快照，不能替代实时权限检查。
 
 ## 从申请到验收
@@ -75,7 +75,7 @@ delivery run music pulse-001
 delivery status music pulse-001
 ```
 
-run 发布并反查 Registry，要求 OIC 自行解析固定源、发布者、包、版本、平台和摘要，检查独占实例、发布状态与独立业务样例。启用 RA 时，核对 OIS 标识、Host、通道、实例、动作后刷新目录并授予单项，进入 awaiting_run。获准的 Agent 在选好 Service 的会话中执行 refresh_context，scopes 选 tools，再查询并按 verify_input 调用新工具。维护者以真实 Run ID 执行 `delivery verify music pulse-001 "$RUN_ID"`。核验开始时间、主体、会话、刷新顺序、精确调用来源、输入、输出和 OI 回执后才记 active。status 可由原申请号查到历史、当前版本和正在执行的请求，回执索引包含 OIS 调用号、计划号和 RA 运行记录。每个版本的一次批准只适用于对应配置与基线。
+run 发布并反查 Registry，要求 OIC 自行解析固定源、发布者、包、版本、平台和摘要，检查独占实例、发布状态与独立业务样例。启用 RA 时，核对 OIS 标识、Host、通道、实例、动作后刷新目录并授予单项，进入 awaiting_run。获准的 Agent 在选好 实例 的会话中执行 refresh_context，scopes 选 tools，再查询并按 verify_input 调用新工具。维护者以真实 Run ID 执行 `delivery verify music pulse-001 "$RUN_ID"`。核验开始时间、主体、会话、刷新顺序、精确调用来源、输入、输出和 OI 回执后才记 active。status 可由原申请号查到历史、当前版本和正在执行的请求，回执索引包含 OIS 调用号、计划号和 RA 运行记录。每个版本的一次批准只适用于对应配置与基线。
 
 <a id="supervision"></a>
 
@@ -92,7 +92,7 @@ run 发布并反查 Registry，要求 OIC 自行解析固定源、发布者、�
 }
 ```
 
-启用 RA 时不要配置 `ra.session`。授权前准备一个空授权的专用验收 Agent。验收时该 Agent 只能选中本次受管工具，不应具备其它业务授权。管理器每次新建只选择此 Service、无工作区的 Session，送出一次验收事件。模型使用管理器提供的动作名和检查输入，不接收期望答案。每次验收可能产生模型费用，超时只停止等待，不保证已启动的 Run 停止。未启用 RA 时删除 `run_timeout_seconds`，仅核验 OI 的实际业务结果。
+启用 RA 时不要配置 `ra.session`。授权前准备一个空授权的专用验收 Agent。验收时该 Agent 只能选中本次受管工具，不应具备其它业务授权。管理器每次新建只选择此 实例、无工作区的 Session，送出一次验收事件。模型使用管理器提供的动作名和检查输入，不接收期望答案。每次验收可能产生模型费用，超时只停止等待，不保证已启动的 Run 停止。未启用 RA 时删除 `run_timeout_seconds`，仅核验 OI 的实际业务结果。
 
 使用上文的 delivery 命令。先 review，读 source，确认维护参数、平台、探针与回退版本。在目标机独立核准精确 URL 与 SHA-256 后，**选择一次** `schedule`，普通的 `approve` 仍是手动发布。管理器需有对应的独立环境凭据和可用的 artifacts 服务。
 

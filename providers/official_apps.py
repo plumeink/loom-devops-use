@@ -17,19 +17,16 @@ READ = "search_packages get_package list_versions resolve_package search_bundles
 WRITE = "publish_package publish_bundle deprecate_package"
 CHAT = ("list_scopes get_scope open_dm send_message get_message read_history create_group "
         "invite_member remove_member set_member_permissions leave_group")
+CHAT_FILES = ("token_file", "database_url_file", "redis_url_file")
 
 
-def service(channel, app, credential, actions, *, events=()):
+def grant(channel, app, credential, actions, *, events=()):
     require(re.fullmatch(r"[A-Z][A-Z0-9_]{0,125}", credential)
             and credential != "LOOM_DEVOPS_DATABASE_URL", "invalid_token_env")
-
-    def member(name, kind):
-        return dict(name=name, source=dict(channel=channel, app=app, **{kind: name}))
-
-    item = dict(access=dict(credential_env=credential),
-                actions=[member(a, "action") for a in actions.split()])
+    item = dict(channel=channel, app=app, access=dict(credential_env=credential),
+                actions=actions.split())
     if events:
-        item["events"] = [member(e, "event") for e in events]
+        item["events"] = list(events)
     return item
 
 
@@ -44,7 +41,7 @@ def _package(kind, source, dest):
         (dest / exe).chmod(0o755)
         require(exe in (dest / "app.yaml").read_text(encoding="utf8"), "invalid_registry_package")
         return
-    for name in ("chat.py", "server.py", "schema.sql", "core_db.py", "oiapp/worker.py"):
+    for name in ("chat.py", "server.py", "schema.sql", "event_bus.py", "oiapp/worker.py", "requirements.txt"):
         shutil.copyfile(inside(source, name), dest / Path(name).name)
     shutil.copyfile(Path(__file__).with_name("chat_runner.py"), dest / "chat_runner.py")
     spec = inside(source, "oiapp/app.yaml").read_text(encoding="utf8")
@@ -60,12 +57,44 @@ def _path(name):
     return path
 
 
+def _chat_files(cfg, protected):
+    stream = cfg.get("redis_stream")
+    require(isinstance(stream, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:@-]{0,255}", stream),
+            "invalid_redis_stream")
+    paths = []
+    for key in CHAT_FILES:
+        value = cfg.get(key)
+        require(isinstance(value, str) and Path(value).is_absolute(), "invalid_data_path")
+        path = _path(value)
+        require(path not in paths and not any(path.is_relative_to(p) for p in protected),
+                "invalid_data_path")
+        paths.append(path)
+    return paths
+
+
+def _private_file(path, minimum=1):
+    require(path.is_file() and (os.name == "nt" or path.stat().st_mode & 0o077 == 0)
+            and minimum <= path.stat().st_size <= 4096, "official_secret_missing")
+
+
 def _chat_secret(token):
     if not token.exists():
         with open(token, "x", opener=lambda path, flags: os.open(path, flags, 0o600)) as f:
             f.write(secrets.token_hex(32) + "\n")
-    require(token.is_file() and (os.name == "nt" or token.stat().st_mode & 0o077 == 0)
-            and 32 <= token.stat().st_size <= 4096, "official_secret_missing")
+    _private_file(token, 32)
+
+
+def _check_legacy_chat(data):
+    # Preserve the original data directory across upgrades. Do not silently
+    # start with empty PostgreSQL tables while the old databases are live.
+    old = {db + suffix for db in ("chat.sqlite", "coverage.sqlite")
+           for suffix in ("", "-wal", "-shm", "-journal")}
+    try:
+        require(not any(p.name.lower() in old for p in data.iterdir()), "chat_migration_required")
+    except FileNotFoundError:
+        pass  # A fresh slot has no directory yet.
+    except OSError:
+        raise Refusal("invalid_data_path") from None
 
 
 def generate(args):
@@ -76,7 +105,6 @@ def generate(args):
     source = label(project + "-src")
     name = label(args.slot or project)
     instance = label(args.instance or package)
-    svc = label(args.service_name or kind)
     channel = label(args.channel)
     read_env = args.credential_env or ("LOOM_" + kind.upper() + "_SERVICE")
     oic.valid_origin(args.ois)
@@ -89,29 +117,32 @@ def generate(args):
     require(all(Path(local[k]).is_file() for k in ("binary", "config")), "invalid_path")
     if args.user:
         local["user"] = args.user
-    services = {}
+    ref = oic.instance_ref(channel, args.host, instance, package)
+    grants = []
     if kind == "registry":
-        services[svc] = service(channel, instance, read_env, READ)
+        grants.append(grant(channel, instance, read_env, READ))
         cfg = dict(source=label(args.registry_source or env), state_dir=str(data))
         if args.publisher or args.artifact_origin:
             require(args.publisher and args.artifact_origin, "publisher_origin_required")
             for origin in args.artifact_origin:
                 oic.valid_origin(origin)
-            writer = label(svc + "-publish")
             var = args.publisher_env
             require(read_env != var, "invalid_token_env")
-            services[writer] = service(channel, instance, var, WRITE)
+            grants.append(grant(channel, instance, var, WRITE))
             cfg.update(artifact_origins=[x.rstrip("/") for x in args.artifact_origin],
-                       publishers={f"consumer:{writer}:{var}": label(args.publisher)})
+                       publishers={f"consumer:{ref}:{var}": label(args.publisher)})
     else:
-        services[svc] = service(channel, instance, read_env, CHAT, events=["message_received"])
+        grants.append(grant(channel, instance, read_env, CHAT, events=["message_received"]))
         require(type(args.port) is int and 0 < args.port <= 65535, "invalid_port")
-        token = _path(args.chat_token_file)
-        require(not any(token.is_relative_to(p) for p in paths), "invalid_data_path")
-        cfg = dict(operator=f"consumer:{svc}:{read_env}",
+        _check_legacy_chat(data)
+        cfg = dict(operator=f"consumer:{ref}:{read_env}",
                    actor=dict(issuer=label(args.issuer or env), subject=label(args.subject)),
                    port=args.port, deployment=project, view_id=instance,
-                   db=str(data / "coverage.sqlite"), token_file=str(token))
+                   token_file=str(args.chat_token_file), database_url_file=str(args.database_url_file),
+                   redis_url_file=str(args.redis_url_file), redis_stream=args.redis_stream)
+        token, database, redis = _chat_files(cfg, (*paths, Path(args.payload).resolve()))
+        _private_file(database)
+        _private_file(redis)
     out.mkdir(mode=0o700, parents=True)
     root = out / "source"
     package_dir = root / "package"
@@ -127,14 +158,14 @@ def generate(args):
     receipts.mkdir(mode=0o700, parents=True, exist_ok=True)
     if kind == "chat":
         _chat_secret(token)
-    probe = dict(url=args.ois, token_env=read_env, channel=channel, service=svc)
+    probe = dict(url=args.ois, token_env=read_env, channel=channel, instance_ref=ref)
     probe["timeout_seconds"] = 5
     if args.ca_file:
         ca = _path(args.ca_file)
         require(args.ois.startswith("https://") and ca.is_file(), "invalid_probe_ca")
         probe["ca_file"] = str(ca)
     if args.ois.startswith("https://"):
-        for spec in services.values():
+        for spec in grants:
             spec["access"]["require_https"] = True
     conf = dict(provider="oic", local=local, instance=instance, package=package,
                 releases={pin: str(package_dir / "app.yaml")}, config=cfg)
@@ -144,7 +175,7 @@ def generate(args):
                revisions={revision: dict(path=str(root), digest=snapshot(root))})
     patch = dict(sources={source: src}, environments={env: dict(slots={name: slot})})
     (out / "site.patch.json").write_text(compact(patch) + "\n", encoding="utf8")
-    (out / "ois.patch.json").write_text(compact(dict(services=services)) + "\n", encoding="utf8")
+    (out / "ois.patch.json").write_text(compact(dict(instance_grants=grants)) + "\n", encoding="utf8")
     return patch
 
 
@@ -161,6 +192,8 @@ def validate(slot, release):
     probe = slot["consumer"]
     oic.valid_origin(probe["url"])
     require(probe["channel"] == conf["local"]["channel"] and
+            probe["instance_ref"] == oic.instance_ref(probe["channel"], conf["local"]["host"],
+                                                    conf["instance"], conf["package"]) and
             conf["package"] == doc["artifacts"][kind]["package"] == PACKAGES[kind],
             "official_site_mismatch")
     data = _path(slot["data"]["db"])
@@ -168,9 +201,21 @@ def validate(slot, release):
     if kind == "registry":
         require(str(data) == cfg["state_dir"], "official_site_mismatch")
     else:
-        require(str(data / "coverage.sqlite") == cfg["db"]
-                and cfg["operator"] == "consumer:" + probe["service"] + ":" + probe["token_env"]
-                and not _path(cfg["token_file"]).is_relative_to(data), "official_site_mismatch")
+        require(cfg.get("operator") == "consumer:" + probe["instance_ref"] + ":" + probe["token_env"],
+                "official_site_mismatch")
+        if "db" in cfg:
+            # An old OIC receipt is bound to the original config. Keep it
+            # valid for stop and undeploy until the offline cutover.
+            require(str(data / "coverage.sqlite") == cfg["db"]
+                    and not _path(cfg["token_file"]).is_relative_to(data), "official_site_mismatch")
+            return
+        require(set(cfg) - {"reconcile_ms"} == {"operator", "actor", "port", "deployment",
+                                               "view_id", "redis_stream", *CHAT_FILES}
+                and type(cfg["port"]) is int and 0 < cfg["port"] <= 65535
+                and cfg["deployment"] == slot["project"] and cfg["view_id"] == conf["instance"],
+                "official_site_mismatch")
+        _chat_files(cfg, (data, _path(conf["local"]["state_dir"]),
+                          *(Path(p).parent for p in conf["releases"].values())))
 
 
 def before_action(site, slot, dep, release, intent):
@@ -185,9 +230,11 @@ def before_action(site, slot, dep, release, intent):
     require(data.is_dir(), "invalid_data_path")
     require(os.environ.get(slot["consumer"]["token_env"]), "official_secret_missing")
     if kind == "chat":
-        secret = _path(conf["config"]["token_file"])
-        require(secret.is_file() and (os.name == "nt" or secret.stat().st_mode & 0o077 == 0),
-                "official_secret_missing")
+        cfg = conf["config"]
+        require("db" not in cfg, "chat_migration_required")
+        _check_legacy_chat(data)
+        for key in CHAT_FILES:
+            _private_file(_path(cfg[key]), 32 if key == "token_file" else 1)
     for env, record in site["environments"].items():
         for key, other in record.get("slots", {}).items():
             if (env, key) == (dep["environment"], dep["name"]):
@@ -208,12 +255,19 @@ def check_ready(slot):
     conf = slot["units"][kind]
     probe = slot["consumer"]
     registry = kind == "registry"
+    if not registry:
+        # A successful list_scopes proves PG access, even during a Redis
+        # outage. The local health endpoint also checks both relay threads.
+        from providers import runtime
+        runtime.probe(f"http://127.0.0.1:{conf['config']['port']}/health", wait=10)
     deadline = time.monotonic() + 10
     while True:
         try:
-            result = oic.service_call(probe, probe["service"], conf["instance"],
-                                      "search_packages" if registry else "list_scopes",
-                                      {"keyword": "", "limit": 1} if registry else {"limit": 1})
+            action = "search_packages" if registry else "list_scopes"
+            result = oic.instance_call(
+                probe, probe["instance_ref"], conf["instance"], action,
+                {"keyword": "", "limit": 1} if registry else {"limit": 1},
+            )
             if registry:
                 require(result.get("source") == conf["config"]["source"], "official_site_mismatch")
             require(isinstance(result.get("items" if registry else "scopes"), list),
@@ -234,7 +288,7 @@ def main():
         for key in ("environment", "revision", "oic", "config", "host", "channel", "ois",
                     "out", "payload", "receipt-dir", "data-dir"):
             p.add_argument("--" + key, required=True)
-        for key in ("project", "slot", "instance", "service-name", "credential-env", "user", "ca-file"):
+        for key in ("project", "slot", "instance", "credential-env", "user", "ca-file"):
             p.add_argument("--" + key)
         if kind == "registry":
             p.add_argument("--registry-source")
@@ -243,6 +297,9 @@ def main():
             p.add_argument("--artifact-origin", action="append")
         else:
             p.add_argument("--chat-token-file", required=True)
+            p.add_argument("--database-url-file", required=True)
+            p.add_argument("--redis-url-file", required=True)
+            p.add_argument("--redis-stream", required=True)
             p.add_argument("--issuer")
             p.add_argument("--subject", default="one")
             p.add_argument("--port", type=int, default=7841)

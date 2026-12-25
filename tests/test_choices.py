@@ -6,7 +6,7 @@ from unittest.mock import Mock
 
 from manager.api import call
 from manager.plan import deployment_ref
-from sdk.contract import Refusal, SERVICE
+from sdk.contract import Refusal, ACTION_GROUP
 
 
 class DeploymentChoices(unittest.TestCase):
@@ -98,7 +98,7 @@ class DeploymentChoices(unittest.TestCase):
         )
         self.grant["actions"] = self.grant["intents"] = ["*"]
         choices = self.discover()["choices"]
-        self.assertCountEqual(choices["actions"], SERVICE)
+        self.assertCountEqual(choices["actions"], ACTION_GROUP)
         self.assertCountEqual(choices["intents"], ["start", "stop", "restart", "scale"])
         self.assertEqual([s["source"] for s in choices["sources"]], ["main", "pending"])
         self.assertEqual([s["name"] for s in choices["slots"]], ["open", "future"])
