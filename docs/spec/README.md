@@ -4,7 +4,7 @@
 
 | 要解决的问题 | 阅读位置 |
 | --- | --- |
-| Agent 要查、发布或恢复时，该调用什么、需要什么权限 | [五个 Service 与 21 个目标 Action](reference/actions.md) |
+| Agent 要查、发布或恢复时，该调用什么、需要什么权限 | [五组动作 与 21 个目标 Action](reference/actions.md) |
 | 给 Polaris-A 的服务指定一个域名，什么情况下算成功 | [公网交付与映射验收](goals/ingress.md) |
 | 多个根域名、多个 FRPS、直连、多副本怎样组合，由谁分配流量 | [入口拓扑与路由规则](architecture/ingress.md) |
 | 怎样声明端点、加域名、覆盖泛域名或切换线路 | [服务入口契约](reference/ingress.md) |
@@ -13,6 +13,7 @@
 | 谁掌握部署状态，谁能动容器或应用实例 | [部署对象、拓扑与执行权](architecture/deployment.md) |
 | 项目如何自带维护办法，怎样升级独立的上游依赖 | [项目接入与维护](reference/projects.md) |
 | 首次安装、跨主机故障和回退怎么验 | [完成标准](goals/acceptance.md) |
+| 如何分发 Chat 多身份网关、隔离受信宿主权限 | [网关发布和接入](../official-services.md#chat-gateway) |
 | 要修改哪个模块 | [仓库布局](../../README.md#代码归属) |
 
 ## 设计目标

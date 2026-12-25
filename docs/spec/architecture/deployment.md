@@ -53,9 +53,9 @@ flowchart TB
 
 ## OI 如何发布和授权
 
-单个 `loom-devops` 实例通过 OIC 登记[目标契约中的 21 个 Action](../reference/actions.md)，其中 `set_ingress` 待实现。普通 OIApp 清单根部只支持申请一份 Service，目标包省略该静态申请。获准的部署方通过 [OIS 普通 Service 管理接口](https://github.com/wyw-ai/loom-oi/blob/main/docs/spec/reference/service.md#service-declaration)按下表和 Action 白名单发布同一实例的五组成员。单机 CLI 和 Web 共用管理器的校验与操作记录，不要求所有站点安装 OIS。
+OIC 将就绪的 `loom-devops` 实例登记到 OIS，同一实例提供[21 个 Action](../reference/actions.md)。下表仅用于规划授权。站点按通道、实例和消费者在 OIS 的 `instance_grants` 列出可调用的动作。在 OIC 的 `app_config` 为每项调用方授权配置 `allowed_callers`，每项给出 `instance_ref`、`identity`、`actions` 和 `grant_file`。身份格式为 `consumer:<实例引用>:<credential_env>`。只有一个授权同时匹配实例、身份和动作时，worker 才读取对应站点授权文件。缺少授权或多项匹配均拒绝。单机 CLI 和 Web 共用管理器的校验与操作记录，不要求所有站点安装 OIS。
 
-| Service | 默认用途 | 授权例子 |
+| 授权组 | 默认用途 | 授权例子 |
 | --- | --- | --- |
 | `devops-observe` | 发现、观测、追溯与预检 | 开发者可预览本人项目。受限日志另核准 |
 | `devops-release` | 构建、发布、应用制品与程序回退 | 发布 Agent 可只获得测试环境的 `deploy` |
@@ -63,9 +63,9 @@ flowchart TB
 | `devops-maintenance` | 上游检查、探针、备份、制品清理 | 维护 Agent 可只查版本与健康情况 |
 | `devops-admin` | 项目登记、维护策略与数据恢复 | 项目作者可以登记源码，覆盖业务数据单独批准 |
 
-Service 名是建议发布名。OIS 按实际 Service ID、实例、成员和修订核验来源及调用身份。管理器再按项目、环境、部署、组件、操作意图及数据范围核权，执行者在变更前复核。首次部署只允许在已授权的项目和目标环境内创建。未知来源、资源或意图一律拒绝。发布应用、调用应用、读取事件和管理部署分别授予。
+OIS 按实例引用、固定来源、动作和修订核验来源及调用身份。管理器再按项目、环境、部署、组件、操作意图及数据范围核权，执行者在变更前复核。首次部署只允许在已授权的项目和目标环境内创建。未知来源、资源或意图一律拒绝。发布应用、调用应用、读取事件和管理部署分别授予。
 
-给执行者配齐所需的 `preflight` 和 `get_operation` 权限，缺少时在计划前提示，不自动扩大授权。RA 可按需发现工具。直调与 Code Mode 复用同一检查链，不能把身份、会话别名、一次性批准或永久确认写进脚本。普通游戏 Agent 只需游戏和桌面 Service。
+给执行者配齐所需的 `preflight` 和 `get_operation` 权限，缺少时在计划前提示，不自动扩大授权。RA 可按需发现工具。直调与 Code Mode 复用同一检查链，不能把身份、会话别名、一次性批准或永久确认写进脚本。普通游戏 Agent 只需游戏和桌面实例的指定动作。
 
 ## 从现有发布器迁入
 
@@ -80,7 +80,7 @@ Service 名是建议发布名。OIS 按实际 Service ID、实例、成员和修
 | 实际要改变的对象 | 谁执行 | 其他模块负责什么 |
 | --- | --- | --- |
 | Docker 服务、Compose 项目、原生系统服务 | 目标主机执行器 | DevOps 选择制品、编排和审计，项目声明启动和检查方法 |
-| OIApp 包、安装记录、实例配置及 worker | 目标 OIC | DevOps 提交已授权的计划并核对结果。OIS 单独审批 Service 发布和调用 |
+| OIApp 包、安装记录、实例配置及 worker | 目标 OIC | DevOps 提交已授权的计划并核对结果。OIS 自动发现就绪实例并分别授权调用 |
 | 独立桌面、显示、音频、设备身份、环境快照 | Sandbox | DevOps 申请或绑定环境。受管容器由执行器变更，Sandbox 不再从旁启停同一容器 |
 | 绑定已有主机、第三方网关、外部数据库 | 资源所有者 | 消费者按授权观测可用性，不能随自身卸载而删除目标 |
 | DNS 记录、证书、隧道和网关配置 | 资源所有者指定的唯一适配器或控制器 | DevOps 生成差异、授权计划和恢复点。网关或平台在请求到达时选择后端，管理器退出不截断流量 |

@@ -98,19 +98,19 @@ ops get_operation '{"plan_ref":"REPLACE_B"}'
 
 从 One 的项目卷提交应用时，参见[从开发申请到 Registry、OIC 与 RA 验收](iteration.md)。站点本机用 `devops.py iteration` 复核原包、绑定批准指纹、验证业务结果和处理回退。下面的离线配置也可继续用于已有项目。
 
-站点配置把每个 `provider=oic` 单元绑定到唯一的 OIS、通道、设备、包名、实例、受管 Service 及获准的版本。使用 `source=offline` 时，项目的 `kind=oiapp` 制品把 `version` 填为 64 位小写 ZIP SHA-256，`package` 填入对应包名。单元配置示例如下。
+站点配置把每个 `provider=oic` 单元绑定到唯一的 OIS、通道、设备、包名、实例、导出动作 及获准的版本。使用 `source=offline` 时，项目的 `kind=oiapp` 制品把 `version` 填为 64 位小写 ZIP SHA-256，`package` 填入对应包名。单元配置示例如下。
 
 ```json
 {
   "provider":"oic","url":"https://oi.example.org","token_env":"STUDIO_APP_MANAGER",
   "channel":"studio","host":"studio","package":"rhythm-use","instance":"meter",
-  "service":{"name":"rhythm-use","actions":["measure"]},
+  "exports":{"actions":["measure"]},
   "releases":{"REPLACE_SHA256":"/approved/rhythm-use.zip"}
 }
 ```
 
 1. 源文件由目标 OIC 读取。先核对制品和代码，目标机通过本机信任配置批准具体来源和摘要。DevOps 没有更改该信任表的接口。
-2. OIS 授予独立部署者 `oic-studio` 所需的管理成员，并限制可发布的 Service。管理器只向指定的 `channel / oic / action` 发起请求。发布需要清单声明、目标信任、管理权限和可发布范围同时满足。
+2. OIS 授予独立部署者 `oic-studio` 所需的管理成员，另通过 `instance_grants` 指定业务实例和动作白名单。管理器只向指定的 `channel / oic / action` 发起请求。发布需要清单声明、目标信任、管理权限和可发布范围同时满足。
 
 OIC Bundle 使用同一审批边界，但 `package` 必须写成 `bundle:<code>`。此时站点额外提供 `bundle_packages`（完整成员包列表）和 `inputs`（Bundle 自身声明的初始化输入）；`instance` 与 `service` 只描述 Bundle 清单直接声明的管理实例，不得把托管子实例伪装成独立部署单元。`plan_install` 不接收单包的 `instance` 或 `service` 覆盖。
 
@@ -131,7 +131,7 @@ Bundle 升级先核对 dry-run 的成员包和全部待停实例。站点必须�
 - [One 集群工具](https://github.com/wyw-ai/loom-oi-server-kit/tree/main/deploy/one-cluster) 负责引导、锁定、入口和业务验收。初次接管检查 6 个实际副本和发布清单。普通滚动只切换声明内的服务。对单写实例的替换另走 Kit 停写、加密备份、重启、健康复核和 `import_maintenance`。该交接注销跨检查点的普通回滚，旧数据要走离线恢复。
 - 同站点使用 PostgreSQL 执行锁和本机目录锁，数据库断开时本地锁仍保护正在运行的操作。跨主机接管需另行核对现场。源与站点配置必须由维护者保护。原生程序、专用沙盒、外部备份和构建可由受信任的站点适配器实现。依赖匹配和配额检查已实现，通用桌面供应、跨机租约和所有上游自动升级尚未验收。
 - `set_policy` 配合 slot 中的 `monitor` 执行周期检查。监测身份单独授权，连续失败达到阈值、策略允许且有健康前版时才能自动回退。窗口为 UTC 小时。维护作业同样保留受理与执行记录。只允许清理预检列出且已失去引用的受管制品。
-- 将 `LOOM_DEVOPS_DATABASE_URL` 指向一次性测试库，临时目录清理后测试记录仍留在库中。用 `python -B -m unittest discover -s tests` 验证计划、审批、恢复、依赖、包和交接边界。用 `python -B tests/oi_e2e.py` 验证五组 Service，`LOOM_OI_BIN` 指向 OIS/OIC 二进制目录。Linux 的 `tests/rolling_linux.py` 在独立的 Compose 项目模拟第二副本故障。包联测仅在无外网、非特权、一次性 Linux 容器运行。不要对在线站点执行故障注入。
+- 将 `LOOM_DEVOPS_DATABASE_URL` 指向一次性测试库，临时目录清理后测试记录仍留在库中。用 `python -B -m unittest discover -s tests` 验证计划、审批、恢复、依赖、包和交接边界。用 `python -B tests/oi_e2e.py` 验证单实例的五组动作授权，`LOOM_OI_BIN` 指向 OIS/OIC 二进制目录。Linux 的 `tests/rolling_linux.py` 在独立的 Compose 项目模拟第二副本故障。包联测仅在无外网、非特权、一次性 Linux 容器运行。不要对在线站点执行故障注入。
 
 ### 验收 One 开发的两个应用版本
 
@@ -143,4 +143,4 @@ python3 -B tests/run_iteration.py --lock "$DELIVERY/release.lock.json" \
   --first "$V1" --first-sha "$V1_SHA" --second "$V2" --second-sha "$V2_SHA"
 ~~~
 
-测试新建只含回环接口的一次性环境。DevOps 通过 OIC 计划和安装。RA 等待目录发现，仅为测试 Agent 授予 measure 成员。新 Session 刷新后通过 Code Mode、Core、OIS 和目标 OIC 执行。验证旧会话没有自动增加 Service、OIC 重启、升级后新结果、回退后换 RA 目录重试、撤权后停止披露，最后停用并卸载。使用真实 PG、Redis、RA 和 OI。模型用预设请求保证断言可复现，授权由夹具中的测试管理员执行。此用例不会向真实站点授予安装或管理权。
+测试新建只含回环接口的一次性环境。DevOps 通过 OIC 计划和安装。RA 等待目录发现，仅为测试 Agent 授予 measure 成员。新 Session 刷新后通过 Code Mode、Core、OIS 和目标 OIC 执行。验证旧会话没有自动增加实例选择、OIC 重启、升级后新结果、回退后换 RA 目录重试、撤权后停止披露，最后停用并卸载。使用真实 PG、Redis、RA 和 OI。模型用预设请求保证断言可复现，授权由夹具中的测试管理员执行。此用例不会向真实站点授予安装或管理权。

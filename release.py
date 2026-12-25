@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile, ZipInfo
 
-from sdk.contract import CALLS, GROUPS
+from sdk.contract import CALLS
 
 ROOT = Path(__file__).resolve().parent
 
@@ -32,10 +32,7 @@ def archive(paths, out, prefix=""):
 
 def build(output):
     actions = json.loads((ROOT / "app/app.yaml").read_text(encoding="utf-8"))["actions"]
-    groups = json.loads((ROOT / "app/services.json").read_text(encoding="utf-8"))
-    if set(actions) != set(CALLS) or groups != {
-        k: v.split() for k, v in GROUPS.items()
-    }:
+    if set(actions) != set(CALLS):
         raise ValueError(
             "Run python -B -m sdk.generate and review the resulting contract"
         )
@@ -89,7 +86,7 @@ def build(output):
         digests = {
             "manager.zip": archive(names, scratch / "manager.zip"),
             "loom-devops.zip": archive(
-                ["app/worker.py", "app/app.yaml", "app/services.json"],
+                ["app/worker.py", "app/app.yaml"],
                 scratch / "loom-devops.zip",
                 "app/",
             ),

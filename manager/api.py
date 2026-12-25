@@ -4,7 +4,7 @@ from manager import routing, ingress
 from manager.catalog import annotate, link_choices
 from manager.plan import active, deployment_ref, preview, recheck
 from manager.state import Grant, now, page, public
-from sdk.contract import CHANGES, SERVICE, Refusal, check, digest, label, new, require
+from sdk.contract import CHANGES, ACTION_GROUP, Refusal, check, digest, label, new, require
 
 
 def visible(grant, record):
@@ -169,7 +169,7 @@ def deployment_choices(site, grant, projects, deployments):
     return dict(
         sources=sources,
         slots=slots,
-        actions=[a for a in SERVICE if grant.has("actions", a)],
+        actions=[a for a in ACTION_GROUP if grant.has("actions", a)],
         intents=[i for i in intents if grant.has("intents", i)],
     )
 
@@ -394,7 +394,7 @@ def query(db, site, grant, action, args):
 
 def compose_services(db, deployment):
     release = db.get("release", deployment.get("release_id"), False)
-    if not release or "compose" not in release.get("spec", {}):
+    if not isinstance(release, dict) or "compose" not in release.get("spec", {}):
         return []
     return [step["service"] for step in release["spec"]["compose"]["steps"]]
 
