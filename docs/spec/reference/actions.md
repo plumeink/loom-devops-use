@@ -89,7 +89,7 @@ Agent 默认只看有权使用的目标、动作和简短摘要。工具说明�
 
 `set_policy.changes` 仅接受 `window`（站点已批准的维护窗口引用）、`auto_update`（允许自动更新的组件键列表）、`checks`（已登记的附加检查）及 `on_failure`（`rollback / pause`）。省略项不变，列表整体替换。首次默认只报告候选。不能跳过应用必需的检查或建立新的信任来源。维护任务也须走相同计划和受理流程，失败的候选暂停自动重试。
 
-`check_updates` 的结果同时保留部署级字段和 `components` 行。每行对应一个受管组件，给出运行摘要、站点候选摘要、来源与 `stable`；`conditions` 只列出当前就能核实的原因（候选缺失、候选快照不可读或已漂移、已隔离、不在 `auto_update`、不在维护窗口、部署忙、槽位仅接管等）。OIApp 与 bundle 的单元审批表还会报告该单元未核准此候选；compose 审批属于修订级，不套用单元级审批条件。无法核实的候选明确标注，不猜测上游最新版本，也不执行任何安装。给定 `component` 时只返回该组件行，未知组件名返回 `unknown_component`。
+`check_updates` 的结果同时保留部署级字段和 `components` 行。每行对应一个受管组件，给出运行摘要、站点候选摘要、来源与 `stable`；`conditions` 只列出当前就能核实的原因（候选缺失、候选快照不可读或已漂移、已隔离、不在 `auto_update`、不在维护窗口、部署忙、槽位仅接管等）。OIApp 与 bundle 的单元审批表还会报告该单元未核准此候选；compose 审批属于修订级，不套用单元级审批条件。无法核实的候选明确标注，不猜测上游最新版本，也不执行任何安装。给定 `component` 时只返回该组件行；`component="project"` 保留为部署级查询的兼容哨兵，未知组件名返回 `unknown_component`。
 
 <a id="plan"></a>
 
