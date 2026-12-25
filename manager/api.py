@@ -10,6 +10,7 @@ from manager.provenance import source_for_project
 from manager.state import Grant, now, page, public
 from sdk.contract import CHANGES, ACTION_GROUP, Refusal, check, digest, label, new, require
 from sdk.manifest import read_document
+from manager.updates import component_updates
 
 
 def visible(grant, record):
@@ -327,13 +328,20 @@ def query(db, site, grant, action, args):
         grant.check(action, dep)
         info = db.get("project", dep["project"])
         source = site["sources"][info["source"]]
-        require(args.get("component", "project") == "project", "unknown_component")
-        return dict(
+        revision = source["current"]
+        answer = dict(
             current=dep["version"],
-            candidate=source["current"],
+            candidate=revision,
             source=info["source"],
-            change=dep["version"] != source["current"],
+            change=dep["version"] != revision,
         )
+        answer["components"] = component_updates(db, site, dep, revision)
+        if args.get("component", "project") != "project":
+            requested = args["component"]
+            rows = [row for row in answer["components"] if row["component"] == requested]
+            require(rows, "unknown_component")
+            return rows[0]
+        return answer
     target = args["target"]
     kind, key = next(iter(target.items()))
     grant.check(action, target)
