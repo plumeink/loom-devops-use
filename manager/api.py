@@ -335,15 +335,12 @@ def query(db, site, grant, action, args):
             source=info["source"],
             change=dep["version"] != revision,
         )
-        answer["components"] = component_updates(
-            db, site, dep, revision
-        )
+        answer["components"] = component_updates(db, site, dep, revision)
         if args.get("component"):
             requested = args["component"]
             rows = [row for row in answer["components"] if row["component"] == requested]
             require(rows, "unknown_component")
-            answer.update(rows[0])
-            answer.pop("components")
+            return rows[0]
         return answer
     target = args["target"]
     kind, key = next(iter(target.items()))

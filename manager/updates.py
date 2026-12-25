@@ -4,15 +4,25 @@ from datetime import datetime, timezone
 from pathlib import Path
 import re
 
-from sdk.manifest import read_document
+from sdk.contract import Refusal, label
+from sdk.manifest import inside, manifest, read_document, sha, snapshot
 
 
-ARTIFACT = re.compile(r"(?:sha256:)?[0-9a-f]{64}")
+ARTIFACT = re.compile(r"[0-9a-f]{64}")
+IMAGE = re.compile(r"sha256:[0-9a-f]{64}")
 UNRESOLVED = {
     "compose": "candidate_image_unresolved",
     "oiapp": "candidate_package_unresolved",
     "bundle": "candidate_package_unresolved",
 }
+
+
+class CandidateError(Exception):
+    """A candidate cannot be reported without guessing."""
+
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
 
 
 def revision_digest(site, project, revision):
@@ -33,49 +43,82 @@ def _condition(code, **details):
 
 def _read(root, name):
     try:
-        return read_document(Path(root) / name)
-    except (OSError, ValueError, AttributeError, TypeError):
+        return read_document(inside(root, name))
+    except (OSError, RuntimeError, ValueError, AttributeError, TypeError, Refusal):
         return None
 
 
-def candidate_units(site, project, revision):
-    """Per-unit digests of an approved revision, read without executing anything.
+def _source(site, project):
+    if not isinstance(project, dict):
+        return None
+    source = site.get("sources", {}).get(project.get("source"))
+    return source if isinstance(source, dict) else None
 
-    Returns None when the revision or its approved snapshot cannot be read. A
-    compose revision reports the pinned image of each service; a manifest
-    revision reports the package digest of each OIC unit.
-    """
-    if revision_digest(site, project, revision) is None:
-        return None
-    entry = (
-        site.get("sources", {})
-        .get(project.get("source"), {})
-        .get("revisions", {})
-        .get(revision)
-    )
-    root = entry.get("path") if isinstance(entry, dict) else None
-    if not isinstance(root, str) or not root:
-        return None
+
+def _verified_root(entry):
+    path = entry.get("path")
+    expected = entry.get("digest")
+    if not isinstance(path, str) or not path:
+        raise CandidateError("candidate_unavailable")
+    if not isinstance(expected, str) or not ARTIFACT.fullmatch(expected):
+        raise CandidateError("candidate_unavailable")
+    try:
+        root = Path(path).resolve(strict=True)
+    except (OSError, RuntimeError):
+        raise CandidateError("candidate_unavailable") from None
+    try:
+        if snapshot(root) != expected:
+            raise CandidateError("candidate_snapshot_changed")
+    except CandidateError:
+        raise
+    except (OSError, RuntimeError, ValueError, AttributeError, TypeError, Refusal):
+        raise CandidateError("candidate_unavailable") from None
+    return root
+
+
+def _compose_units(root):
     roll = _read(root, "rollout.json")
-    if isinstance(roll, dict):
-        steps = roll.get("steps")
-        if not isinstance(steps, list):
-            return None
-        units = {}
-        for step in steps:
-            if not isinstance(step, dict) or not isinstance(step.get("service"), str):
-                continue
-            image = step.get("image")
-            if isinstance(image, str) and ARTIFACT.fullmatch(image):
-                units[step["service"]] = dict(kind="compose", digest=image)
-        return units or None
-    document = _read(root, "app.json")
-    if not isinstance(document, dict):
-        return None
+    if not isinstance(roll, dict) or not isinstance(roll.get("steps"), list):
+        raise CandidateError("candidate_unavailable")
+    try:
+        if sha(inside(root, "compose.yaml")) != roll.get("compose_sha256"):
+            raise CandidateError("candidate_unavailable")
+    except CandidateError:
+        raise
+    except (OSError, RuntimeError, ValueError, AttributeError, TypeError, Refusal):
+        raise CandidateError("candidate_unavailable") from None
+    units = {}
+    for step in roll["steps"]:
+        if not isinstance(step, dict):
+            raise CandidateError("candidate_unavailable")
+        name = step.get("service")
+        image = step.get("image")
+        try:
+            label(name)
+        except Refusal:
+            raise CandidateError("candidate_unavailable") from None
+        if name in units:
+            raise CandidateError("candidate_unavailable")
+        if isinstance(image, str) and IMAGE.fullmatch(image):
+            units[name] = dict(kind="compose", digest=image)
+    if not units:
+        raise CandidateError("candidate_unavailable")
+    return units
+
+
+def _manifest_units(root, project):
+    path = project.get("manifest")
+    if not isinstance(path, str) or not path:
+        raise CandidateError("candidate_unavailable")
+    try:
+        spec = manifest(root, path, project["project"])
+    except (OSError, RuntimeError, ValueError, AttributeError, TypeError, KeyError, Refusal):
+        raise CandidateError("candidate_unavailable") from None
+    document = spec["document"]
     artifacts = document.get("artifacts")
     units = document.get("units")
     if not isinstance(artifacts, dict) or not isinstance(units, dict):
-        return None
+        raise CandidateError("candidate_unavailable")
     resolved = {}
     for name, unit in units.items():
         if not isinstance(unit, dict) or unit.get("provider") != "oic":
@@ -84,10 +127,27 @@ def candidate_units(site, project, revision):
         if not isinstance(artifact, dict):
             continue
         kind = "bundle" if str(artifact.get("package", "")).startswith("bundle:") else "oiapp"
-        digest = artifact.get("version")
-        if isinstance(digest, str) and ARTIFACT.fullmatch(digest):
-            resolved[name] = dict(kind=kind, digest=digest)
-    return resolved or None
+        version = artifact.get("version")
+        if isinstance(version, str) and ARTIFACT.fullmatch(version):
+            resolved[name] = dict(kind=kind, digest=version)
+    return resolved
+
+
+def candidate_units(site, project, revision):
+    """Per-unit digests of an approved revision, read without executing anything.
+
+    Raises CandidateError when the revision, snapshot, or manifest cannot be
+    verified. A compose revision reports the pinned image of each service; a
+    manifest revision reports the package digest of each OIC unit.
+    """
+    source = _source(site, project)
+    entry = (source or {}).get("revisions", {}).get(revision)
+    if not isinstance(entry, dict):
+        raise CandidateError("candidate_revision_missing")
+    root = _verified_root(entry)
+    if source.get("format") == "compose":
+        return _compose_units(root)
+    return _manifest_units(root, project)
 
 
 def _window(site, policy):
@@ -98,7 +158,7 @@ def _window(site, policy):
     if not isinstance(window, list):
         return None
     hour = datetime.now(timezone.utc).hour
-    return dict(name=name, hours=list(window), open=hour in window)
+    return dict(hours=list(window), open=hour in window)
 
 
 def component_updates(db, site, deployment, candidate_revision):
@@ -109,7 +169,12 @@ def component_updates(db, site, deployment, candidate_revision):
     if not units:
         return []
     info = db.get("project", deployment["project"])
-    candidates = candidate_units(site, info, candidate_revision)
+    candidate_error = None
+    try:
+        candidates = candidate_units(site, info, candidate_revision)
+    except CandidateError as error:
+        candidates = {}
+        candidate_error = error.code
     slot = (
         site.get("environments", {})
         .get(deployment.get("environment", ""), {})
@@ -136,23 +201,26 @@ def component_updates(db, site, deployment, candidate_revision):
         resolved = (candidates or {}).get(name)
         candidate = resolved.get("digest") if isinstance(resolved, dict) else None
         conditions = []
-        if candidates is None:
-            unavailable = revision_digest(site, info, candidate_revision) is not None
-            conditions.append(_condition("candidate_unavailable" if unavailable else "candidate_revision_missing"))
+        if candidate_error:
+            conditions.append(_condition(candidate_error))
         elif candidate is None:
             conditions.append(_condition(UNRESOLVED.get(kind, "candidate_package_unresolved")))
         if candidate is not None and candidate == digest:
             conditions.append(_condition("candidate_matches_current"))
         conf = configured.get(name)
         approved = conf.get("releases") if isinstance(conf, dict) and isinstance(conf.get("releases"), dict) else None
-        if candidate is not None and not (isinstance(approved, dict) and isinstance(approved.get(candidate), str)):
+        if (
+            kind in ("oiapp", "bundle")
+            and candidate is not None
+            and not (isinstance(approved, dict) and isinstance(approved.get(candidate), str))
+        ):
             conditions.append(_condition("candidate_not_approved_for_unit"))
         if candidate_revision in quarantined:
             conditions.append(_condition("candidate_quarantined"))
         if isinstance(auto_update, list) and name not in auto_update:
             conditions.append(_condition("component_not_in_auto_update"))
         if window and not window["open"]:
-            conditions.append(_condition("outside_maintenance_window", window=window["name"]))
+            conditions.append(_condition("outside_maintenance_window"))
         if pending:
             conditions.append(_condition("deployment_busy", operations=pending))
         if slot.get("adopt_only"):
