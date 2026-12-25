@@ -7,12 +7,19 @@ import urllib.request
 from pathlib import Path
 
 ACTIONS = json.loads(Path(__file__).with_name("app.yaml").read_text("utf8"))["actions"]
+MAX_FRAME_BYTES = 1 << 20
 
 
 def emit(**packet):
-    sys.stdout.buffer.write(
-        json.dumps(packet, ensure_ascii=False, separators=(",", ":")).encode() + b"\n"
-    )
+    body = json.dumps(packet, ensure_ascii=False, separators=(",", ":")).encode() + b"\n"
+    if len(body) > MAX_FRAME_BYTES and packet.get("type") == "result":
+        packet = dict(
+            type="error",
+            call_id=packet.get("call_id"),
+            error=dict(code="RESULT_TOO_LARGE", message="result exceeds the frame budget"),
+        )
+        body = json.dumps(packet, ensure_ascii=False, separators=(",", ":")).encode() + b"\n"
+    sys.stdout.buffer.write(body)
     sys.stdout.buffer.flush()
 
 
@@ -62,7 +69,7 @@ def invoke(config, frame):
 
 def main():
     stream = sys.stdin.buffer
-    packet = json.loads(stream.readline(262144))
+    packet = json.loads(stream.readline(MAX_FRAME_BYTES))
     if packet.get("type") != "start" or packet.get("protocol") != 1:
         return 2
     config = packet["config"]
@@ -70,6 +77,7 @@ def main():
         type="ready",
         protocol=1,
         handlers=list(ACTIONS),
+        result_formats=["json"],
     )
     for line in stream:
         frame = json.loads(line)

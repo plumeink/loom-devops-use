@@ -180,10 +180,19 @@ def reconcile_bundle(conf, intent, package, digest):
                 and all(type(name) is str and name for name in allowed)
                 and instance in allowed
                 and len(allowed) == len(set(allowed))
+                and len(instances) == len(allowed)
+                and all(
+                    type(row.get("instance_id")) is str
+                    and row.get("instance_id")
+                    and all(type(row.get(key)) is bool for key in ("ready", "autostart"))
+                    for row in instances
+                )
                 and {row.get("instance_id") for row in instances} == set(allowed)
                 and all(row.get("package") in packages for row in instances),
                 "unapproved_bundle_instances",
             )
+            manager = next(row for row in instances if row["instance_id"] == instance)
+            require(service_matches(manager), "unexpected_plan")
         return instances
 
     def inspect():

@@ -22,8 +22,9 @@ class LocalBundle(unittest.TestCase):
                           host="lab", channel="lab", state_dir=str(self.root / "receipts"))
         self.service = dict(name="workspace-manager", actions=["list_workspaces"])
         self.manager = dict(instance_id="workspace-manager", package="workspace", owner="local",
-                            revision=digest("r1"), service=self.service, ready=True, registered=True,
+                            revision="", service=self.service, ready=True, registered=True,
                             published=True, autostart=True)
+        self.manager["revision"] = local_bundle._transition_revision(self.manager, {}, "")
         self.view = dict(host="lab", channel="lab", bundle="workspace", sha256=digest("tree1"),
                          packages=[dict(name=name, source=self.path)
                                    for name in ("workspace", "filesystem", "shell", "skills")],
@@ -34,6 +35,7 @@ class LocalBundle(unittest.TestCase):
                          releases={self.version: self.path}, inputs={},
                          adoption=dict(sha256=self.view["sha256"], revision=self.manager["revision"]))
         self.effects = []
+        self.lost = ""
         self.installed = True
         self.package_queries = 0
         cli = patch.object(local_bundle, "_cli", side_effect=self.command)
@@ -59,8 +61,14 @@ class LocalBundle(unittest.TestCase):
             action = args[1]
             self.effects.append(action)
             running = action == "start"
+            previous = self.manager["revision"]
             self.manager.update(autostart=running, ready=running, registered=running,
-                                published=running, revision=digest(self.effects))
+                                published=running)
+            self.manager["revision"] = local_bundle._transition_revision(
+                self.manager, {}, previous)
+            if self.lost == action:
+                self.lost = ""
+                raise Refusal("outcome_unknown")
             return dict(self.manager)
         raise AssertionError(args)
 
@@ -88,6 +96,17 @@ class LocalBundle(unittest.TestCase):
         local_bundle.reconcile(self.conf, "apply", "bundle:workspace", self.version)
         local_bundle.reconcile(self.conf, "restart", "bundle:workspace", self.version)
         self.assertEqual(self.effects, ["stop", "start"])
+
+    def test_retry_unknown_stop_and_start_preserves_committed_revision(self):
+        local_bundle.reconcile(self.conf, "apply", "bundle:workspace", self.version)
+        for action, running in (("stop", False), ("start", True)):
+            self.lost = action
+            with self.assertRaisesRegex(Refusal, "outcome_unknown"):
+                local_bundle.reconcile(self.conf, action, "bundle:workspace", self.version)
+            self.assertEqual(self.manager["autostart"], running)
+            local_bundle.reconcile(self.conf, action, "bundle:workspace", self.version)
+            self.assertEqual(self.manager["ready"], running)
+            self.assertEqual(self.effects.count(action), 1)
 
 
 if __name__ == "__main__":

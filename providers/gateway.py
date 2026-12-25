@@ -8,6 +8,7 @@ import hashlib
 import ipaddress
 import os
 import re
+import shlex
 import tempfile
 import time
 from contextlib import contextmanager
@@ -74,6 +75,35 @@ def _literal(value):
     except ValueError:
         raise Refusal("invalid_gateway_ip") from None
     return f"[{ip}]" if ip.version == 6 else str(ip)
+
+
+def _mount_roots(config):
+    roots = config.get("unix_mounts", [])
+    require(isinstance(roots, list), "invalid_unix_mount")
+    config_mount = _path(config.get("mount", "/etc/loom-gateway"))
+    mounts = {}
+    for item in roots:
+        require(isinstance(item, dict) and set(item) == {"source", "destination"},
+                "invalid_unix_mount")
+        source = _path(item["source"])
+        destination = _path(item["destination"])
+        require(source != "/" and destination != "/", "invalid_unix_mount")
+        require(not _overlaps(destination, config_mount), "gateway_mount_conflict")
+        require(all(not _overlaps(destination, existing) for existing in mounts),
+                "gateway_mount_conflict")
+        mounts[destination] = source
+    return mounts
+
+
+def _overlaps(left, right):
+    return left == right or left.startswith(right + "/") or right.startswith(left + "/")
+
+
+def _unix_mount(path, mounts):
+    matches = [destination for destination in mounts
+               if path != destination and path.startswith(destination + "/")]
+    require(len(matches) == 1, "invalid_unix_listener")
+    return matches[0]
 
 
 def _service(value):
@@ -441,6 +471,7 @@ def render(routes, config):
     require("tls" not in config or isinstance(tls, dict) and tls, "certificate_missing")
     bind = _literal(config["bind"]) + ":" if "bind" in config else ""
     listener = f"listen {bind}{port}" + (" ssl" if tls else "")
+    unix_mounts = _mount_roots(config) if not host_mode else {}
     unix = []
     seen_unix = set()
     for item in config.get("unix_listeners", []):
@@ -448,7 +479,7 @@ def render(routes, config):
         require(set(item) == {"path", "upstream"}, "invalid_unix_listener")
         path = _path(item["path"])
         require(
-            (host_mode or path.startswith("/run/"))
+            (host_mode or _unix_mount(path, unix_mounts))
             and path not in seen_unix,
             "invalid_unix_listener",
         )
@@ -564,6 +595,15 @@ def _target(config, root):
         and not any(m["Destination"].startswith(mount + "/") for m in binds),
         "gateway_mount_changed",
     )
+    for destination, source in _mount_roots(config).items():
+        socket_matches = [m for m in binds if m["Destination"] == destination]
+        require(
+            len(socket_matches) == 1
+            and socket_matches[0]["Type"] == "bind"
+            and socket_matches[0]["RW"] is True
+            and socket_matches[0]["Source"] == source,
+            "gateway_unix_mount_changed",
+        )
     return cid, mount
 
 
@@ -592,14 +632,30 @@ def _systemd_target(config, root):
         key, _, value = line.partition("=")
         rows[key] = value
     pid = rows.get("MainPID", "")
+    exec_start = re.match(
+        r"\{\s*path=(.*?)\s*;\s*argv\[\]=(.*?)\s*;",
+        rows.get("ExecStart", ""),
+    )
+    argv = []
+    if exec_start:
+        try:
+            argv = shlex.split(exec_start.group(2), posix=os.name != "nt")
+        except ValueError:
+            pass
+    config_options = [index for index, value in enumerate(argv) if value == "-c"]
     require(
         rows.get("ActiveState") == "active"
         and rows.get("SubState") == "running"
         and pid.isdigit()
         and int(pid) > 0
         and rows.get("PIDFile") == config.get("pid_file")
-        and binary in rows.get("ExecStart", "")
-        and str(active) in rows.get("ExecStart", ""),
+        and exec_start is not None
+        and exec_start.group(1) == binary
+        and argv
+        and argv[0] == binary
+        and len(config_options) == 1
+        and config_options[0] + 1 < len(argv)
+        and argv[config_options[0] + 1] == str(active),
         "gateway_identity_changed",
     )
     return int(pid)
@@ -748,7 +804,7 @@ def _wait_generation(config, old, timeout):
 def _wait_new_generation(config, old, timeout):
     deadline = time.monotonic() + timeout
     while True:
-        if _workers(config).intersection(old):
+        if _workers(config) - old:
             return
         require(time.monotonic() < deadline, "drain_timeout")
         time.sleep(0.2)

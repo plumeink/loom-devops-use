@@ -82,6 +82,7 @@ class GatewayContract(unittest.TestCase):
         config = {
             "resolver": "127.0.0.11",
             "unix_listeners": [dict(path="/run/ra-link/ra.sock", upstream="ra:7331")],
+            "unix_mounts": [dict(source="/run/ra-link", destination="/run/ra-link")],
         }
         conf = gateway.render([
             route(path="/", upstreams={"default": ["ra:7331"]},
@@ -135,6 +136,48 @@ class GatewayContract(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(Refusal):
                 gateway.render([route(**change)], {})
 
+    def test_docker_unix_listeners_are_mount_scoped(self):
+        listener = dict(path="/sockets/ra.sock", upstream="ra:7331")
+        mount = dict(source="/host/sockets", destination="/sockets")
+        config = {"unix_listeners": [listener], "unix_mounts": [mount]}
+        baseline = gateway.render([route()], config)
+        self.assertIn("listen unix:/sockets/ra.sock;", baseline)
+        self.assertEqual(
+            baseline,
+            gateway.render([route()], {
+                "unix_listeners": [listener],
+                "unix_mounts": [
+                    mount,
+                    dict(source="/host/auxiliary", destination="/auxiliary"),
+                ],
+            }),
+        )
+        missing = dict(config)
+        del missing["unix_mounts"]
+        with self.assertRaisesRegex(Refusal, "invalid_unix_listener"):
+            gateway.render([route()], missing)
+        for change in (
+            {"unix_mounts": []},
+            {"unix_mounts": [dict(mount, destination="/other")]},
+            {"unix_mounts": [mount, dict(mount, destination="/sockets/nested")]},
+            {
+                "unix_listeners": [dict(listener, path="/run/ra.sock")],
+                "unix_mounts": [mount],
+            },
+            {"unix_listeners": [dict(listener, path="/sockets")]},
+        ):
+            with self.subTest(change=change), self.assertRaises(Refusal):
+                gateway.render([route()], dict(config, **change))
+        for mounts in (
+            [dict(mount, destination="/etc/loom-gateway")],
+            [dict(mount, destination="/etc")],
+            [dict(mount, destination="/etc/loom-gateway/sockets")],
+        ):
+            with self.subTest(mounts=mounts), self.assertRaises(Refusal):
+                gateway.render([route()], {
+                    "unix_listeners": [listener], "unix_mounts": mounts,
+                })
+
     def test_service_assignment_is_present_in_gateway_evidence(self):
         conf = gateway.render([
             route(service="polaris-ra", upstreams={"default": ["ra:80"]}),
@@ -172,6 +215,7 @@ class Activation(unittest.TestCase):
         self.fail = ""
         self.mount = dict(Source=str(self.root.resolve()), Type="bind", RW=False,
                           Destination="/etc/loom-gateway")
+        self.extra_mounts = []
         stub = patch.object(gateway, "docker", self.docker)
         stub.start()
         self.addCleanup(stub.stop)
@@ -182,7 +226,7 @@ class Activation(unittest.TestCase):
             return f"PID  COMMAND\n{123 + self.signals}  nginx: worker process\n"
         if args[:2] == ("container", "inspect"):
             self.assertEqual(args[-1], "gateway")
-            return self.target + " " + json.dumps([self.mount])
+            return self.target + " " + json.dumps([self.mount, *self.extra_mounts])
         self.assertEqual(args[:3], ("exec", self.target, "nginx"))
         if "-t" in args:
             self.assertTrue((self.root / Path(args[-1]).name).is_file())
@@ -225,6 +269,36 @@ class Activation(unittest.TestCase):
         with self.assertRaisesRegex(Refusal, "gateway_unmanaged"):
             gateway.apply([route()], self.config)
         self.assertEqual(self.signals, 0)
+
+    def test_unix_mount_identity_is_verified_before_reload(self):
+        sockets = self.root / "sockets"
+        sockets.mkdir()
+        self.config.update({
+            "unix_listeners": [{"path": "/sockets/ra.sock", "upstream": "ra:7331"}],
+            "unix_mounts": [{
+                "source": "/host/sockets",
+                "destination": "/sockets",
+            }],
+        })
+        with self.assertRaisesRegex(Refusal, "gateway_unix_mount_changed"):
+            gateway._target(self.config, self.root)
+        self.extra_mounts = [dict(
+            Source="/host/sockets", Type="bind", RW=True,
+            Destination="/sockets",
+        )]
+        cid, mount = gateway._target(self.config, self.root)
+        self.assertEqual(cid, self.target)
+        self.assertEqual(mount, "/etc/loom-gateway")
+        for change in (
+            dict(RW=False),
+            dict(Type="volume"),
+            dict(Source="/somewhere/else"),
+            dict(Destination="/other"),
+        ):
+            with self.subTest(change=change):
+                self.extra_mounts = [dict(self.extra_mounts[0], **change)]
+                with self.assertRaisesRegex(Refusal, "gateway_unix_mount_changed"):
+                    gateway._target(self.config, self.root)
 
     def test_drain_all_routes_and_restore_on_failure(self):
         self.config["resolver"] = "127.0.0.11"
@@ -291,6 +365,8 @@ class SystemdActivation(unittest.TestCase):
         self.generation = 0
         self.signals = 0
         self.fail = ""
+        self.exec_binary = str(self.binary)
+        self.exec_config = self.active
         stub = patch.object(gateway, "command", self.command)
         stub.start()
         self.addCleanup(stub.stop)
@@ -301,7 +377,7 @@ class SystemdActivation(unittest.TestCase):
                 "ActiveState=active",
                 "SubState=running",
                 f"MainPID={1000 + self.generation}",
-                f"ExecStart={{ path={self.binary} ; argv[]={self.binary} -c {self.active} ; }}",
+                f"ExecStart={{ path={self.exec_binary} ; argv[]={self.exec_binary} -c {self.exec_config} ; }}",
                 f"PIDFile={self.config['pid_file']}",
             ])
         if argv[0] == str(self.binary):
@@ -318,6 +394,29 @@ class SystemdActivation(unittest.TestCase):
             return ""
         self.assertEqual(argv[:4], ["ps", "-o", "pid=", "--ppid", str(1000 + self.generation)])
         return str(2000 + self.generation)
+
+    def test_identity_requires_exact_exec_start_arguments(self):
+        gateway._target(self.config, self.root)
+        self.exec_config = self.root / "nginx.conf.old"
+        self.exec_config.write_bytes(b"")
+        with self.assertRaisesRegex(Refusal, "gateway_identity_changed"):
+            gateway._target(self.config, self.root)
+        self.exec_config = self.active
+        self.exec_binary += ".old"
+        with self.assertRaisesRegex(Refusal, "gateway_identity_changed"):
+            gateway._target(self.config, self.root)
+
+    def test_reload_waits_for_any_new_worker(self):
+        old = {2000}
+        for current in (old, old | {2001}, {2001}):
+            with self.subTest(current=current):
+                with patch.object(gateway, "_workers", return_value=current):
+                    if current - old:
+                        gateway._wait_new_generation(self.config, old, 10)
+                    else:
+                        with patch.object(gateway.time, "sleep"):
+                            with self.assertRaisesRegex(Refusal, "drain_timeout"):
+                                gateway._wait_new_generation(self.config, old, 0)
 
     def test_activation_and_rollback(self):
         result = gateway.apply([route()], self.config, self.initial)

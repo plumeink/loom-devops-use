@@ -182,10 +182,11 @@ def _reconcile(conf, intent, package, digest):
         return _cli(local, *args, **kwargs)
 
     status = call("status")
-    require(status.get("running") and status["instance_ref"] == "oic", "provider_offline")
-    host = status["status"]
-    require(host["host_id"] == local["host"] and host["channel_id"] == local["channel"],
-            "unexpected_host")
+    require(status.get("running") and status.get("service") == "oic", "provider_offline")
+    host = status.get("status")
+    require(isinstance(host, dict)
+            and host.get("host_id") == local["host"]
+            and host.get("channel_id") == local["channel"], "unexpected_host")
 
     def installed():
         return call("inspect", package) is not None
@@ -224,6 +225,9 @@ def _reconcile(conf, intent, package, digest):
                 record.pop("revision")
                 _save(path, record)
         require(not remaining, "remove_unverified")
+
+    def package_service():
+        return call("inspect", package).get("service")
 
     def change(*args, running, **kwargs):
         # OIC persists autostart and its new revision before launching the
@@ -294,7 +298,8 @@ def _reconcile(conf, intent, package, digest):
                 and not plan["bundle"] and len(plan["packages"]) == 1
                 and plan["packages"][0]["name"] == package and plan["packages"][0]["sha256"] == sha
                 and plan["packages"][0]["source"] == str(source)
-                and [i["revision"] for i in plan["instances"]] == ([row["revision"]] if row else []),
+                and (not plan["instances"] or [i["revision"] for i in plan["instances"]]
+                     == ([row["revision"]] if row else [])),
                 "unexpected_plan")
         require(snapshot(source.parent) == digest, "source_changed")
         if row and row["autostart"]:
@@ -304,8 +309,16 @@ def _reconcile(conf, intent, package, digest):
         _save(path, record)
         result = call(*args, "--sha256", sha)
         require(result["installed"] and result["sha256"] == sha, "install_unverified")
-        old, row = inspect()
+        old, row = inspect(transition=True)
         require(old == digest, "install_unverified")
+        if row:
+            require(not row["autostart"] and not (row["ready"] or row["registered"]),
+                    "stop_unverified")
+            record["revision"] = row["revision"]
+            _save(path, record)
+            if row.get("service") != package_service():
+                remove_instance()
+                row = None
         _save(path, record)
 
     if intent in ("stop", "restart", "undeploy"):
