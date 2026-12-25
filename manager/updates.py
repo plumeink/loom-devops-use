@@ -81,6 +81,7 @@ def _compose_units(root):
     if not isinstance(roll, dict) or not isinstance(roll.get("steps"), list):
         raise CandidateError("candidate_unavailable")
     try:
+        label(roll.get("project"))
         if sha(inside(root, "compose.yaml")) != roll.get("compose_sha256"):
             raise CandidateError("candidate_unavailable")
     except CandidateError:
@@ -141,6 +142,10 @@ def candidate_units(site, project, revision):
     manifest revision reports the package digest of each OIC unit.
     """
     source = _source(site, project)
+    if source is None:
+        raise CandidateError("candidate_revision_missing")
+    if source.get("project") != project.get("project"):
+        raise CandidateError("candidate_unavailable")
     entry = (source or {}).get("revisions", {}).get(revision)
     if not isinstance(entry, dict):
         raise CandidateError("candidate_revision_missing")

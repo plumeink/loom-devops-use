@@ -336,7 +336,7 @@ def query(db, site, grant, action, args):
             change=dep["version"] != revision,
         )
         answer["components"] = component_updates(db, site, dep, revision)
-        if args.get("component"):
+        if args.get("component", "project") != "project":
             requested = args["component"]
             rows = [row for row in answer["components"] if row["component"] == requested]
             require(rows, "unknown_component")

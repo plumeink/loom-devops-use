@@ -218,6 +218,28 @@ class ComponentUpdates(unittest.TestCase):
         self.assertEqual(resolved["server"]["kind"], "oiapp")
         self.assertEqual(resolved["server"]["digest"], OTHER)
 
+    def test_compose_candidate_requires_a_valid_rollout_project(self):
+        self.site["sources"][SOURCE]["format"] = "compose"
+        compose = self.candidate_root / "compose.yaml"
+        compose.write_text("services: {}\n")
+        (self.candidate_root / "rollout.json").write_text(json.dumps({
+            "project": "invalid project",
+            "compose_sha256": sha(compose),
+            "steps": [{"service": "web", "image": OTHER_IMAGE}],
+        }))
+        self.refresh_candidate()
+        with self.assertRaises(CandidateError) as caught:
+            candidate_units(self.site, self.units[PROJECT], "r2")
+        self.assertEqual(caught.exception.code, "candidate_unavailable")
+
+    def test_source_bound_to_another_project_fails_closed(self):
+        self.site["sources"][SOURCE]["project"] = "other"
+        with self.assertRaises(CandidateError) as caught:
+            candidate_units(self.site, self.units[PROJECT], "r2")
+        self.assertEqual(caught.exception.code, "candidate_unavailable")
+        row = self.ask()["components"][0]
+        self.assertIn("candidate_unavailable", {c["code"] for c in row["conditions"]})
+
     def test_rows_follow_managed_units_and_keep_the_project_shape(self):
         answer = self.ask()
         self.assertEqual(answer["current"], "r1")
@@ -273,6 +295,12 @@ class ComponentUpdates(unittest.TestCase):
         with self.assertRaises(Refusal) as caught:
             self.ask(component="desktop")
         self.assertEqual(caught.exception.code, "unknown_component")
+
+    def test_project_component_keeps_the_deployment_shape(self):
+        answer = self.ask(component="project")
+        self.assertEqual(answer["current"], "r1")
+        self.assertEqual(answer["candidate"], "r2")
+        self.assertIn("components", answer)
 
     def test_adopt_only_slot_blocks_the_component(self):
         self.site["environments"]["team"]["slots"]["primary"]["adopt_only"] = True
