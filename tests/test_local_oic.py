@@ -56,7 +56,7 @@ class LocalOIC(unittest.TestCase):
         if cmd != "run":
             self.assertEqual(input, b"")
         if cmd == "status":
-            out = dict(service="oic", running=True, status=self.host)
+            out = dict(instance_ref="oic", running=True, status=self.host)
         elif cmd == "packages":
             self.package_queries += 1
             out = dict(apps=[], bundles=[])
@@ -115,11 +115,11 @@ class LocalOIC(unittest.TestCase):
                             ready=active, registered=active, published=False)
             if cmd == "run" and self.failed_run:
                 # Captured with the Registry package and an invalid relative state_dir.
-                names = "search_packages get_package list_versions resolve_package search_bundles get_bundle"
+                names = "search_packages get_package list_versions resolve_package search_bundles get_bundle publish_package publish_bundle"
                 self.row.update(
                     ready=False, registered=False,
-                    service=dict(name="registry", actions=names.split(), auto_publish=False),
-                    revision="7c4d46734c1a4e49047cfa3ff49e6a245f04d21c2081eb44891842028730b69f",
+                    exports=dict(actions=names.split()),
+                    revision="f0bc6c1a18a3317507fb72cbc089f5785f4ebd4f3c9fb05e0a8b606394de750c",
                 )
                 return subprocess.CompletedProcess(argv, 1, stderr=b"worker failed")
             out = self.row

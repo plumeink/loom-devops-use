@@ -73,7 +73,7 @@ GROUPS = {
     "devops-maintenance": "check_updates healthcheck backup prune",
     "devops-admin": "save_project remove_project set_policy restore",
 }
-SERVICE = {a: g for g, names in GROUPS.items() for a in names.split()}
+ACTION_GROUP = {a: g for g, names in GROUPS.items() for a in names.split()}
 CHANGES = {
     "save_project": ("mode project source", "manifest expected_revision"),
     "remove_project": ("project expected_revision", ""),

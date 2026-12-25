@@ -18,6 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from harness import Instance
+from providers import oic
 
 
 class Model(BaseHTTPRequestHandler):
@@ -49,11 +50,11 @@ class Model(BaseHTTPRequestHandler):
             tool, args = "refresh_context", {"scopes": ["tools"]}
         elif step == 1:
             tool, args = "search_tools", {"query": "measure"}
-        elif step == 2 and "rhythm-use_measure" in content:
+        elif step == 2 and "rhythm_use_measure" in content:
             tool, args = (
                 "code_exec",
                 {
-                    "code": "return tools.call('rhythm-use_measure',{timestamps={2,7,36,41}})"
+                    "code": "return tools.call('rhythm_use_measure',{timestamps={2,7,36,41}})"
                 },
             )
         else:
@@ -88,23 +89,19 @@ class Consumer:
         self.realm = "lab-" + secrets.token_hex(6)
         keys["PEER"] = secrets.token_hex(32)
         keys["REDIS"] = os.environ["LOOM_REDIS_URL"]
-        keys["PG"] = os.environ["LOOM_DATABASE_URL"]
         self.source = dict(channel="studio", app="code-mode", action="execute")
         server["core"] = dict(
             realm=self.realm,
             endpoint="ois",
             redis_url_env="REDIS",
-            database_env="PG",
             peers=dict(ra=dict(key_env="PEER", consumer_token_env="USE")),
         )
+        if os.environ.get("LOOM_DATABASE_URL"):
+            keys["PG"] = os.environ["LOOM_DATABASE_URL"]
+            server["core"]["database_env"] = "PG"
         server["channels"]["studio"]["delegate_actions"] = ["code-mode.execute"]
-        server["services"] = {
-            **server.get("services", {}),
-            "code-mode": dict(
-                access=dict(credential_env="USE"),
-                actions=[dict(name="execute", source=self.source)],
-            ),
-        }
+        server["instance_grants"].append(dict(channel="studio", app="code-mode",
+                                             access=dict(credential_env="USE"), actions=["execute"]))
 
     def start(self, stack, root, keys, origin, bins):
         self.stack = stack
@@ -123,7 +120,8 @@ class Consumer:
             ),
             mode / "app.yaml",
         )
-        shutil.copy2(bins / "loom-code-mode", mode / "loom-code-mode")
+        binary = "loom-code-mode.exe" if os.name == "nt" else "loom-code-mode"
+        shutil.copy2(bins / binary, mode / binary)
         for args in (
             ["install", str(mode / "app.yaml")],
             ["run", "code-mode", "--set", "state_dir=" + str(root / "programs")],
@@ -146,7 +144,8 @@ class Consumer:
             consumer_token_env="USE",
             origin=origin,
             executor=dict(
-                service="code-mode", action="execute", expected_source=self.source
+                instance_ref=oic.instance_ref("studio", "studio", "code-mode", "code-mode"),
+                action="execute", expected_source=self.source
             ),
         )
         self.settings = dict(
@@ -169,7 +168,7 @@ class Consumer:
             **{k: keys[k] for k in ("REDIS", "PEER", "USE")},
         )
         self.ra = stack.enter_context(Instance(self.settings, home=root / "pod-a"))
-        self.admin("POST", "agents", dict(id="musician", tools=[], default_services=[]))
+        self.admin("POST", "agents", dict(id="musician", tools=[], allowed_selection=[], default_selection=[]))
         self.original = self.ra.api("POST", "sessions", dict(agent_id="musician"))["id"]
         assert not self.find()
 
@@ -177,13 +176,14 @@ class Consumer:
         return self.ra.api(method, path, body, "admin-token")
 
     def find(self):
-        rows = self.admin("GET", "catalog/toolsets")
-        assert not any(row.get("service") == "oic-studio" for row in rows)
+        rows = self.admin("GET", "agents/musician/capabilities?all=true")
+        assert not any(row.get("management") for row in rows)
         return next(
             (
                 row
                 for row in rows
-                if row.get("service") == "rhythm-use" and row.get("ready")
+                if row.get("instance_ref") == oic.instance_ref("studio", "studio", "meter", "rhythm-use")
+                and row.get("ready") and row.get("app") == "rhythm-use"
             ),
             None,
         )
@@ -194,20 +194,19 @@ class Consumer:
             if row:
                 break
             time.sleep(0.5)
-        assert row, "no published matching service"
-        self.toolset = row["id"]
+        assert row, "no published matching instance"
+        assert [a["id"] for a in row["actions"]] == ["measure"]
+        self.choice = dict(ref=row["ref"], actions=["measure"])
         doc = self.admin("GET", "agents/musician")
-        key = self.toolset + ".measure"
         self.admin(
             "PATCH",
             "agents/musician",
             dict(
                 expected_revision=doc["revision"],
-                tools=[dict(tool=key)],
-                grants=dict(tools=[key]),
+                allowed_selection=[self.choice],
             ),
         )
-        print("PASS published service discovered, approved one member", flush=True)
+        print("PASS published instance discovered, approved one member", flush=True)
 
     def restart(self):
         self.ra.stop()
@@ -235,9 +234,9 @@ class Consumer:
         return [v for v in rows if v["tool_id"].endswith(".measure")]
 
     def use(self, revised=False):
-        assert not self.ra.api("GET", "sessions/" + self.original)["services"]
+        assert not self.ra.api("GET", "sessions/" + self.original)["selection"]
         sid = self.ra.api(
-            "POST", "sessions", dict(agent_id="musician", services=[self.toolset])
+            "POST", "sessions", dict(agent_id="musician", selection=[self.choice])
         )["id"]
         live = revised and os.getenv("ITERATION_REAL_PROBE") == "1" and not getattr(self, "live_done", False)
         self.model.live = live
@@ -257,6 +256,7 @@ class Consumer:
         assert (
             call["status"] == "completed"
             and call["external_dispatch"]["transport"] == "core"
+            and call["binding"]["instance_ref"] == oic.instance_ref("studio", "studio", "meter", "rhythm-use")
         )
         expected = dict(intervals=[5, 29, 5], max_interval=29)
         if revised:
@@ -271,11 +271,11 @@ class Consumer:
         self.admin(
             "PATCH",
             "agents/musician",
-            dict(expected_revision=doc["revision"], tools=[], grants=dict(tools=[])),
+            dict(expected_revision=doc["revision"], allowed_selection=[]),
         )
         assert not self.exercise(self.sid)
         assert (
             len(self.model.prompts) == 3
-            and "rhythm-use_measure" not in self.model.prompts[-1]
+            and "rhythm_use_measure" not in self.model.prompts[-1]
         )
         print("PASS prior session no longer sees the revoked tool", flush=True)

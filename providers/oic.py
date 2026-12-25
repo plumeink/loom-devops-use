@@ -1,4 +1,4 @@
-"""Run an operator-bound, single-owner OIApp via the target OIC's published service."""
+"""Run an operator-bound, single-owner OIApp via the target OIC management instance."""
 
 import json
 import os
@@ -10,7 +10,7 @@ import urllib.error
 import urllib.request
 from urllib.parse import urlsplit
 
-from sdk.contract import Refusal, compact, require
+from sdk.contract import Refusal, compact, digest as fingerprint, label, require
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -32,6 +32,13 @@ def valid_origin(url):
     )
 
 
+def instance_ref(channel, host, instance, package):
+    # OIS binds a registered instance to all four coordinates, including
+    # the empty package of a manifest loaded directly by OIC.
+    parts = [label(channel), label(host), label(instance), label(package) if package else ""]
+    return "inst-" + fingerprint(parts)[:30]
+
+
 def approved(conf, package, digest):
     valid_origin(conf.get("url", ""))
     bundle = package.startswith("bundle:")
@@ -41,10 +48,15 @@ def approved(conf, package, digest):
         and conf.get("channel")
         and conf.get("host")
         and conf.get("token_env")
-        and conf.get("service", {}).get("actions")
-        and conf["service"].get("name")
+        and (bundle or (
+            isinstance(conf.get("exports", {}).get("actions"), list)
+            and conf["exports"]["actions"]
+            and set(conf["exports"]) == {"actions"}
+        ))
         and (not bundle or (
-            conf.get("bundle_packages")
+            conf.get("service", {}).get("actions")
+            and conf["service"].get("name")
+            and conf.get("bundle_packages")
             and len(set(conf["bundle_packages"])) == len(conf["bundle_packages"])
             and all(re.fullmatch("[a-z0-9][a-z0-9-]*", name) for name in conf["bundle_packages"])
             and isinstance(conf.get("inputs", {}), dict)
@@ -88,9 +100,9 @@ def request_json(conf, path, body=None, method=None):
         raise Refusal("outcome_unknown") from None
 
 
-def service_call(conf, service, app, action, args):
+def instance_call(conf, ref, app, action, args):
     body = dict(
-        service=service,
+        instance_ref=ref,
         action=action,
         arguments=args,
         expected_source=dict(channel=conf["channel"], app=app, action=action),
@@ -103,12 +115,12 @@ def service_call(conf, service, app, action, args):
         "management_rejected",
     )
     if conf.get("_receipt"):
-        conf["_receipt"](service, action, reply.get("call_id"), reply["result"])
+        conf["_receipt"](ref, action, reply.get("call_id"), reply["result"])
     return reply["result"]
 
 
 def invoke(conf, action, **args):
-    return service_call(conf, "oic-" + conf["host"], "oic", action, args)
+    return instance_call(conf, "oic-" + conf["host"], "oic", action, args)
 
 
 def reconcile_bundle(conf, intent, package, digest):
@@ -254,7 +266,7 @@ def reconcile(conf, intent, package, digest):
     if package.startswith("bundle:"):
         return reconcile_bundle(conf, intent, package, digest)
     instance = conf["instance"]
-    service = conf["service"]
+    exports = dict(instance_ref=instance, actions=conf["exports"]["actions"])
     releases = conf["releases"]
     source = {"source": releases[digest], "sha256": digest}
     origins = conf.get("registry_releases", {})
@@ -293,8 +305,7 @@ def reconcile(conf, intent, package, digest):
         require(
             len(rows) == 1
             and rows[0]["instance_id"] == instance
-            and rows[0]["service"]["name"] == service["name"]
-            and set(rows[0]["service"]["actions"]) == set(service["actions"]),
+            and rows[0].get("exports") == exports,
             "unexpected_instance",
         )
         return old, rows[0]
@@ -308,12 +319,13 @@ def reconcile(conf, intent, package, digest):
             "plan_install",
             **source,
             instance=dict(name=instance, config=conf.get("config", {})),
-            service=service,
         )
         require(
             plan.get("host") == conf["host"]
             and plan.get("channel") == conf["channel"]
             and plan.get("sha256") == digest
+            and len(plan.get("instances", [])) == 1
+            and plan["instances"][0].get("exports") == exports
             and not plan.get("bundle")
             and [p["name"] for p in plan["packages"]] == [package],
             "unexpected_plan",
@@ -369,5 +381,5 @@ def reconcile(conf, intent, package, digest):
         require(observed == digest, "package_changed")
         if state["ready"] and state["registered"] and state["published"]:
             return
-        require(time.monotonic() < deadline, "service_not_published")
+        require(time.monotonic() < deadline, "instance_not_published")
         time.sleep(0.2)
