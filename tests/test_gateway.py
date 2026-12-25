@@ -365,6 +365,8 @@ class SystemdActivation(unittest.TestCase):
         self.generation = 0
         self.signals = 0
         self.fail = ""
+        self.exec_binary = str(self.binary)
+        self.exec_config = self.active
         stub = patch.object(gateway, "command", self.command)
         stub.start()
         self.addCleanup(stub.stop)
@@ -375,7 +377,7 @@ class SystemdActivation(unittest.TestCase):
                 "ActiveState=active",
                 "SubState=running",
                 f"MainPID={1000 + self.generation}",
-                f"ExecStart={{ path={self.binary} ; argv[]={self.binary} -c {self.active} ; }}",
+                f"ExecStart={{ path={self.exec_binary} ; argv[]={self.exec_binary} -c {self.exec_config} ; }}",
                 f"PIDFile={self.config['pid_file']}",
             ])
         if argv[0] == str(self.binary):
@@ -392,6 +394,29 @@ class SystemdActivation(unittest.TestCase):
             return ""
         self.assertEqual(argv[:4], ["ps", "-o", "pid=", "--ppid", str(1000 + self.generation)])
         return str(2000 + self.generation)
+
+    def test_identity_requires_exact_exec_start_arguments(self):
+        gateway._target(self.config, self.root)
+        self.exec_config = self.root / "nginx.conf.old"
+        self.exec_config.write_bytes(b"")
+        with self.assertRaisesRegex(Refusal, "gateway_identity_changed"):
+            gateway._target(self.config, self.root)
+        self.exec_config = self.active
+        self.exec_binary += ".old"
+        with self.assertRaisesRegex(Refusal, "gateway_identity_changed"):
+            gateway._target(self.config, self.root)
+
+    def test_reload_waits_for_any_new_worker(self):
+        old = {2000}
+        for current in (old, old | {2001}, {2001}):
+            with self.subTest(current=current):
+                with patch.object(gateway, "_workers", return_value=current):
+                    if current - old:
+                        gateway._wait_new_generation(self.config, old, 10)
+                    else:
+                        with patch.object(gateway.time, "sleep"):
+                            with self.assertRaisesRegex(Refusal, "drain_timeout"):
+                                gateway._wait_new_generation(self.config, old, 0)
 
     def test_activation_and_rollback(self):
         result = gateway.apply([route()], self.config, self.initial)
