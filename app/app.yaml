@@ -172,7 +172,7 @@
       }
     },
     "check_updates": {
-      "description": "查看候选版本，不安装",
+      "description": "查看站点与 Registry 信息性候选，不安装",
       "input_schema": {
         "type": "object",
         "required": [
@@ -275,7 +275,7 @@
       }
     },
     "publish": {
-      "description": "构建并发布。部署目标选 deployment 或 project+environment+name。需要公网时可附 ingress 域名列表。可选 ingress:[{\"domain\":\"music.example.com\"}]，按站点策略开放服务。先调 preflight，action=publish，input 必填 revision，其他字段 deployment project environment name bindings ingress。核准后仅提交 plan_ref 和 confirm=true。",
+      "description": "构建并发布。部署目标选 deployment 或 project+environment+name。既有部署可用 components 限定单元子集；需要公网时可附 ingress 域名列表。可选 ingress:[{\"domain\":\"music.example.com\"}]，按站点策略开放服务。先调 preflight，action=publish，input 必填 revision，其他字段 deployment project environment name bindings ingress components。核准后仅提交 plan_ref 和 confirm=true。",
       "input_schema": {
         "type": "object",
         "required": [

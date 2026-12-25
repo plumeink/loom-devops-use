@@ -45,6 +45,7 @@ def build(output):
         "manager/intake.py",
         "manager/catalog.py",
         "manager/provenance.py",
+        "manager/releases.py",
         "manager/catalog_launch.py",
         "providers/data_service.py",
         "providers/official_apps.py",

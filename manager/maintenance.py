@@ -90,15 +90,33 @@ def observe(db, dep, cfg):
     watch.update(failures=0, incident=None)
     db.put("monitor", ref, watch)
     policy = current["policy"]
-    if "project" not in policy.get("auto_update", []) or not cfg.get("update"):
+    auto_update = policy.get("auto_update")
+    if not isinstance(auto_update, list) or not auto_update or not cfg.get("update"):
         return
     window = site.get("windows", {}).get(policy.get("window"), [])
     if datetime.now(timezone.utc).hour not in window:
         return
     update = call(db, actor, "check_updates", dict(deployment=ref))
     revision = update["candidate"]
-    if update["change"] and revision not in watch["quarantine"]:
-        job = submit(db, actor, "publish", deployment=ref, revision=revision)
+    if "project" in auto_update:
+        if not update.get("change"):
+            return
+        components = None
+    else:
+        rows = update.get("components") if isinstance(update.get("components"), list) else []
+        eligible = [
+            row["component"] for row in rows
+            if isinstance(row, dict) and row.get("component") in auto_update
+            and row.get("change") and row.get("stable")
+        ]
+        if not eligible:
+            return
+        components = eligible
+    if revision not in watch["quarantine"]:
+        params = dict(deployment=ref, revision=revision)
+        if components is not None:
+            params["components"] = components
+        job = submit(db, actor, "publish", **params)
         drain(db)
         if db.get("operation", job["operation_id"])["status"] != "succeeded":
             watch["quarantine"].append(revision)

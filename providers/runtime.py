@@ -167,7 +167,7 @@ def composition(root, roll):
     ]
 
 
-def build(site, release):
+def build(site, release, only=None):
     root = root_for(site, release)
     spec = release["spec"]
     artifacts = {}
@@ -176,7 +176,13 @@ def build(site, release):
         inspected = loads(
             command([*composition(root, roll), "config", "--format", "json"])
         )
+        needed = set(spec["sequence"])
+        if only is not None:
+            require(only and only <= needed, "invalid_components")
+            needed = only
         for step in roll["steps"]:
+            if step["service"] not in needed:
+                continue
             unit = step["service"]
             image = inspected["services"][unit]["image"]
             require(
@@ -186,6 +192,9 @@ def build(site, release):
     else:
         doc = spec["document"]
         needed = {unit["artifact"] for unit in doc["units"].values()}
+        if only is not None:
+            require(only and only <= needed, "invalid_components")
+            needed = only
         for name in sorted(needed):
             item = doc["artifacts"][name]
             if item["kind"] == "image":

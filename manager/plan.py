@@ -1,6 +1,7 @@
 """Build the same immutable proposal for preview, acceptance and the first executor step."""
 
 from manager import ingress, routing
+from manager.releases import partial_release
 from manager.state import now
 from providers.runtime import config_for, resolve, root_for
 from sdk.contract import Refusal, digest, new, require
@@ -100,6 +101,13 @@ def proposal(db, site, grant, action, args, *, project_record=None):
         if action in ("publish", "build"):
             require(grant.has("sources", model["source"]), "source_denied")
             candidate = resolve(site, model, args["revision"])
+            if action == "publish" and args.get("components"):
+                require(dep, "partial_update_requires_existing_deployment")
+                previous = db.get("release", dep["release_id"])
+                candidate = partial_release(previous, candidate, args["components"])
+                effect["components"] = list(candidate["selection"]["components"])
+                if candidate["spec"] == previous["spec"]:
+                    effect["no_change"] = True
             bound["candidate"] = candidate
             effect["source_digest"] = candidate["digest"]
         if action in ("deploy", "rollback"):
