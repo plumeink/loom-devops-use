@@ -94,6 +94,8 @@ ops get_operation '{"plan_ref":"REPLACE_B"}'
 
 同一个计划只能生成一次操作。断线先查 `get_operation`。值为 `unknown` 时需要核对真实设备和目标版本，禁止直接重放有副作用的变更。旧版可恢复且站点指纹未变化时，维护者可在独占执行权下运行 `python3 -B devops.py --state /srv/ops/state recover OPERATION_ID` 尝试恢复已受影响的副本。失败时暂停。普通单容器替换可能短暂停机。Kit 的组合部署使用独立的入口、多个命名副本和每个副本自己的健康地址。
 
+如果 `unknown` 操作的 `recovery` 为 `verification_failed`，且该操作属于 `publish / deploy / rollback`，维护者已独立核对现场后，可运行 `python3 -B devops.py --state <state-dir> abandon OPERATION_ID` 取得该操作当前状态的指纹，再用同一命令传入指纹确认。该命令只把这一条操作改为终态 `failed`，不改 deployment/release 记录，不调用 `release_unused`，不代替恢复，也不放宽 `unexpected_package`、`wrong_image` 或来源快照校验；GitHub 目录槽位仍由后续正常发布或删除流程处理。之后可更新 slot 的 `adoption` 元数据（已安装包 SHA-256 与实例 revision），并通过正常 DevOps 发布或部署完成 forward adoption；本机 provider 会重新核对包摘要、实例身份、不可变来源树摘要和未变化的 binding 指纹。
+
 ## 发布应用
 
 从 One 的项目卷提交应用时，参见[从开发申请到 Registry、OIC 与 RA 验收](iteration.md)。站点本机用 `devops.py iteration` 复核原包、绑定批准指纹、验证业务结果和处理回退。下面的离线配置也可继续用于已有项目。
@@ -114,7 +116,7 @@ ops get_operation '{"plan_ref":"REPLACE_B"}'
 
 OIC Bundle 使用同一审批边界，但 `package` 必须写成 `bundle:<code>`。此时站点额外提供 `bundle_packages`（完整成员包列表）和 `inputs`（Bundle 自身声明的初始化输入）；`instance` 与 `service` 只描述 Bundle 清单直接声明的管理实例，不得把托管子实例伪装成独立部署单元。`plan_install` 不接收单包的 `instance` 或 `service` 覆盖。
 
-同一台机器上的既有 OIC 也可使用 `local` 绑定，由 Manager 通过受控的本机 CLI 操作；CLI 可以由部署包装为受审计的 `docker exec`，但站点仍须使用 Host、channel、包、实例和不可变制品的精确绑定。首次接入已安装包时必须给单元配置 `adoption: {"sha256":"…","revision":"…"}`，且首次 `apply` 的制品目录摘要、包来源、实例 owner 和实时 revision 全部一致。它只登记现有状态，不会补写 Service、改配置或重启实例；未显式配置或任一指纹不符都会拒绝。之后通过同一站点版本升级，不得手工编辑 OIC 或 Manager 的接收记录。
+同一台机器上的既有 OIC 也可使用 `local` 绑定，由 Manager 通过受控的本机 CLI 操作；CLI 可以由部署包装为受审计的 `docker exec`，但站点仍须使用 Host、channel、包、实例和不可变制品的精确绑定。首次接入已安装包时必须给单元配置 `adoption: {"sha256":"…","revision":"…"}`，且首次 `apply` 的制品目录摘要、包来源、实例 owner 和实时 revision 全部一致。它只登记现有状态，不会补写 Service、改配置或重启实例；未显式配置或任一指纹不符都会拒绝。已有接收记录时，只有 `adoption` 与现场包摘要、实例 revision 和不可变来源树摘要完全一致，且 binding 指纹未变化，才允许通过正常 DevOps 操作重新登记。之后通过同一站点版本升级，不得手工编辑 OIC 或 Manager 的接收记录。
 
 本机 Bundle 使用相同 `local` 绑定与 adoption 机制，`releases` 指向 `bundle.yaml`。升级仍以 `upgrade_instances` 审批整个受影响集合，但只停止 Bundle 声明的 local 管理实例，由其正常释放托管子实例，绝不单独停止 `manager:*` 子实例。当前本机 Bundle 支持 apply/probe/start/stop/restart；卸载继续走人工审核的 Workspace 交接，避免把业务工作区误当普通包删除。
 

@@ -313,6 +313,106 @@ class LocalOIC(unittest.TestCase):
         self.assertEqual(self.effects, [])
         self.assertFalse(receipt.exists())
 
+    def externally_install(self, version):
+        release_digest = self.release(version)
+        path = Path(self.conf["releases"][release_digest])
+        sha = digest(["oic-tree", str(path)])
+        self.view = dict(
+            name="registry",
+            source=str(path),
+            sha256=sha,
+            instances=[],
+            references=[],
+        )
+        self.row = dict(
+            package="registry",
+            instance_id="reader",
+            owner="local",
+            revision=digest(["external", version]),
+            autostart=True,
+            ready=True,
+            registered=True,
+            service=self.view.get("service"),
+        )
+        self.effects.clear()
+        return release_digest, sha, self.row["revision"]
+
+    def test_existing_record_can_forward_adopt_an_external_package(self):
+        self.action()
+        receipt, = Path(self.local["state_dir"]).glob("*.json")
+        old = loads(receipt.read_bytes())
+        new, sha, revision = self.externally_install("2")
+        self.conf["adoption"] = dict(sha256=sha, revision=revision)
+        self.action("apply", new)
+        self.assertEqual(self.effects, [])
+        record = loads(receipt.read_bytes())
+        self.assertEqual(record["binding"], old["binding"])
+        self.assertEqual(record["packages"], [dict(digest=new, sha256=sha)])
+        self.assertEqual(record["revision"], revision)
+
+    def test_forward_adoption_requires_adoption_metadata(self):
+        self.action()
+        receipt, = Path(self.local["state_dir"]).glob("*.json")
+        old = loads(receipt.read_bytes())
+        new, _, _ = self.externally_install("2")
+        with self.assertRaisesRegex(Refusal, "unexpected_package"):
+            self.action("apply", new)
+        self.assertEqual(self.effects, [])
+        self.assertEqual(loads(receipt.read_bytes()), old)
+
+    def test_forward_adoption_requires_the_exact_revision(self):
+        self.action()
+        receipt, = Path(self.local["state_dir"]).glob("*.json")
+        old = loads(receipt.read_bytes())
+        new, sha, _ = self.externally_install("2")
+        self.conf["adoption"] = dict(sha256=sha, revision="0" * 64)
+        with self.assertRaisesRegex(Refusal, "unexpected_instance"):
+            self.action("apply", new)
+        self.assertEqual(self.effects, [])
+        self.assertEqual(loads(receipt.read_bytes()), old)
+
+    def test_forward_adoption_requires_an_unchanged_binding(self):
+        self.action()
+        receipt, = Path(self.local["state_dir"]).glob("*.json")
+        old = loads(receipt.read_bytes())
+        new, sha, revision = self.externally_install("2")
+        self.conf["config"]["state_dir"] = "changed"
+        self.conf["adoption"] = dict(sha256=sha, revision=revision)
+        with self.assertRaisesRegex(Refusal, "unexpected_instance"):
+            self.action("apply", new)
+        self.assertEqual(self.effects, [])
+        self.assertEqual(loads(receipt.read_bytes()), old)
+
+    def test_forward_adoption_requires_the_immutable_source_tree(self):
+        self.action()
+        receipt, = Path(self.local["state_dir"]).glob("*.json")
+        old = loads(receipt.read_bytes())
+        new, sha, revision = self.externally_install("2")
+        self.conf["adoption"] = dict(sha256=sha, revision=revision)
+        Path(self.conf["releases"][new]).write_text("changed")
+        with self.assertRaisesRegex(Refusal, "unexpected_package"):
+            self.action("apply", new)
+        self.assertEqual(self.effects, [])
+        self.assertEqual(loads(receipt.read_bytes()), old)
+
+    def test_forward_adoption_repairs_a_timed_out_upgrade_receipt(self):
+        self.action()
+        receipt, = Path(self.local["state_dir"]).glob("*.json")
+        old = loads(receipt.read_bytes())
+        new, sha, revision = self.externally_install("2")
+        receipt.write_text(compact(dict(
+            old,
+            packages=[dict(digest=new, sha256=sha)],
+            revision=old["revision"],
+        )))
+        self.conf["adoption"] = dict(sha256=sha, revision=revision)
+        self.action("apply", new)
+        self.assertEqual(self.effects, [])
+        record = loads(receipt.read_bytes())
+        self.assertEqual(record["binding"], old["binding"])
+        self.assertEqual(record["packages"], [dict(digest=new, sha256=sha)])
+        self.assertEqual(record["revision"], revision)
+
     def test_redacted_failure(self):
         self.cli.side_effect = None
         self.cli.return_value = subprocess.CompletedProcess([], 1, stderr=b"secret diagnostic")

@@ -8,7 +8,7 @@ from pathlib import Path
 
 import psycopg
 
-from executor.jobs import drain, recover
+from executor.jobs import abandon, drain, recover
 from manager.api import call
 from manager.state import Store
 from sdk.contract import Refusal, compact, loads, require
@@ -31,6 +31,7 @@ def main():
             "serve",
             "drain",
             "recover",
+            "abandon",
             "approve",
             "provenance",
             "iteration",
@@ -157,6 +158,21 @@ def run(db, o):
             )
             plan["owner_approved"] = True
             db.put("plan", plan["plan_ref"], plan)
+        return
+    if o.command == "abandon":
+        require(
+            1 <= len(o.args) <= 2,
+            "usage: abandon <operation_id> [fingerprint]",
+        )
+        print(
+            compact(
+                abandon(
+                    db,
+                    o.args[0],
+                    o.args[1] if len(o.args) == 2 else None,
+                )
+            )
+        )
         return
     if o.command == "provenance":
         from manager.provenance import annotate
