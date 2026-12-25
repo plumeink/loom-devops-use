@@ -78,7 +78,10 @@ CHANGES = {
     "save_project": ("mode project source", "manifest expected_revision"),
     "remove_project": ("project expected_revision", ""),
     "build": ("project revision", ""),
-    "publish": ("revision", "deployment project environment name bindings ingress"),
+    "publish": (
+        "revision",
+        "deployment project environment name bindings ingress components",
+    ),
     "deploy": ("release_id", "deployment project environment name bindings ingress"),
     "rollback": ("deployment release_id", ""),
     "change_runtime": ("deployment intent", "replicas"),
@@ -113,6 +116,12 @@ def check(action, args, preflight=False):
             label(next(iter(value.values())))
         elif key in ("input", "bindings", "changes"):
             require(type(value) is dict)
+        elif key == "components":
+            require(type(value) is list and 0 < len(value) <= 64, "invalid_components")
+            require(all(type(name) is str for name in value), "invalid_components")
+            for name in value:
+                label(name)
+            require(len(set(value)) == len(value), "duplicate_component")
         elif key in ("ingress", "add", "update", "remove"):
             require(type(value) is list and 0 < len(value) <= 64)
             require(all(type(v) is dict for v in value))

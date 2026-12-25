@@ -108,6 +108,8 @@ def accept(db, site, grant, action, args, request):
     for k in ("release_id", "data"):
         if k in plan["args"]:
             op[k] = plan["args"][k]
+    if "components" in plan["args"]:
+        op["components"] = list(plan["args"]["components"])
     db.put("plan", plan["plan_ref"], plan)
     db.put("operation", key, op)
     return op

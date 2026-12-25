@@ -6,6 +6,11 @@ import psycopg
 
 from manager import routing
 from manager.plan import recheck
+from manager.releases import (
+    merge_release_artifacts,
+    selected_artifacts,
+    selected_sequence,
+)
 from manager.state import Grant, now, public
 from providers import runtime as rt
 from sdk.contract import Refusal, digest, new, require
@@ -76,10 +81,23 @@ def run(db, op):
             db.put("project", project, entry)
             finish(db, op, "succeeded", revision=entry["revision"])
         return
+    sequence = None
     if a in ("build", "publish"):
         candidate = deepcopy(bound["candidate"])
+        sequence = (
+            selected_sequence(candidate["spec"], inputs.get("components"))
+            if a == "publish" and inputs.get("components") else None
+        )
         save(db, op, "build", digest=candidate["digest"])
-        candidate["artifacts"] = rt.build(site, candidate)
+        if sequence:
+            candidate["artifacts"] = rt.build(
+                site, candidate, selected_artifacts(candidate["spec"], sequence)
+            )
+            candidate["artifacts"] = merge_release_artifacts(
+                db.get("release", old["release_id"]), candidate, sequence
+            )
+        else:
+            candidate["artifacts"] = rt.build(site, candidate)
         rid = "rel-" + digest(candidate)[:32]
         candidate.update(release_id=rid, created=now())
         op["release_id"] = rid
@@ -109,7 +127,7 @@ def run(db, op):
         try:
             if not old:
                 manage_bound(db, slot, op, deployed, candidate, "prepare")
-            for name in spec["sequence"]:
+            for name in sequence or spec["sequence"]:
                 require(digest(db.site()) == plan["site_hash"], "authority_changed")
                 op["touched"].append(name)
                 save(db, op, "switching", unit=name)

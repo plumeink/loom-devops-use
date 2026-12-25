@@ -116,6 +116,27 @@ ops get_operation '{"plan_ref":"REPLACE_B"}'
 
 OIC Bundle 使用同一审批边界，但 `package` 必须写成 `bundle:<code>`。此时站点额外提供 `bundle_packages`（完整成员包列表）和 `inputs`（Bundle 自身声明的初始化输入）；`instance` 与 `service` 只描述 Bundle 清单直接声明的管理实例，不得把托管子实例伪装成独立部署单元。`plan_install` 不接收单包的 `instance` 或 `service` 覆盖。
 
+通过 Registry 分发的单元还会按当前制品摘要登记 `registry_releases`。如需在 `check_updates` 中查看已发布版本，在同一单元配置中增加只读 `registry_read`。端点必须与来源登记一致，`token_env` 只引用具有 `list_versions` 查询权限的独立环境变量，不填写令牌值；可选 `ois_id` 用于固定预期管理实例，`ca_file` 和 `timeout_seconds` 分别用于私有 CA 与查询超时。
+
+```json
+{
+  "registry_releases":{
+    "REPLACE_CURRENT_SHA256":{
+      "name":"registry","package":"rhythm-use","publisher":"team",
+      "endpoint":"https://registry.example.org",
+      "instance_ref":"REPLACE_INSTANCE_REF","instance_id":"REPLACE_OIS_ID"
+    }
+  },
+  "registry_read":{
+    "url":"https://registry.example.org",
+    "token_env":"STUDIO_REGISTRY_READ",
+    "channel":"studio"
+  }
+}
+```
+
+查询先由目标 OIC 读取主机平台和架构，再以 Registry 只读身份调用 `list_versions`。结果仅作为 `check_updates` 组件行的信息性候选；当前、已批准、弃用、来源不符或元数据无效的版本不会冒充站点候选，也不会触发安装。查询失败只记录在 `registry.conditions`，不改变站点候选的稳定性判断。来源缺失、只读身份未配置、来源不匹配、权限拒绝、连接失败、目标不可用、响应无效、无候选、候选弃用及结果截断都有独立条件码。
+
 同一台机器上的既有 OIC 也可使用 `local` 绑定，由 Manager 通过受控的本机 CLI 操作；CLI 可以由部署包装为受审计的 `docker exec`，但站点仍须使用 Host、channel、包、实例和不可变制品的精确绑定。首次接入已安装包时必须给单元配置 `adoption: {"sha256":"…","revision":"…"}`，且首次 `apply` 的制品目录摘要、包来源、实例 owner 和实时 revision 全部一致。它只登记现有状态，不会补写 Service、改配置或重启实例；未显式配置或任一指纹不符都会拒绝。已有接收记录时，只有 `adoption` 与现场包摘要、实例 revision 和不可变来源树摘要完全一致，且 binding 指纹未变化，才允许通过正常 DevOps 操作重新登记。之后通过同一站点版本升级，不得手工编辑 OIC 或 Manager 的接收记录。
 
 本机 Bundle 使用相同 `local` 绑定与 adoption 机制，`releases` 指向 `bundle.yaml`。升级仍以 `upgrade_instances` 审批整个受影响集合，但只停止 Bundle 声明的 local 管理实例，由其正常释放托管子实例，绝不单独停止 `manager:*` 子实例。当前本机 Bundle 支持 apply/probe/start/stop/restart；卸载继续走人工审核的 Workspace 交接，避免把业务工作区误当普通包删除。
@@ -149,6 +170,8 @@ OIApp 单元另带 `host`/`channel`，用于区分同一包名在不同 OIC 上�
 - [One 集群工具](https://github.com/wyw-ai/loom-oi-server-kit/tree/main/deploy/one-cluster) 负责引导、锁定、入口和业务验收。初次接管检查 6 个实际副本和发布清单。普通滚动只切换声明内的服务。对单写实例的替换另走 Kit 停写、加密备份、重启、健康复核和 `import_maintenance`。该交接注销跨检查点的普通回滚，旧数据要走离线恢复。
 - 同站点使用 PostgreSQL 执行锁和本机目录锁，数据库断开时本地锁仍保护正在运行的操作。跨主机接管需另行核对现场。源与站点配置必须由维护者保护。原生程序、专用沙盒、外部备份和构建可由受信任的站点适配器实现。依赖匹配和配额检查已实现，通用桌面供应、跨机租约和所有上游自动升级尚未验收。
 - `set_policy` 配合 slot 中的 `monitor` 执行周期检查。监测身份单独授权，连续失败达到阈值、策略允许且有健康前版时才能自动回退。窗口为 UTC 小时。维护作业同样保留受理与执行记录。只允许清理预检列出且已失去引用的受管制品。
+- 既有部署可在 `publish` 预检中传 `components`，只构建和应用选定单元。未选单元保留上一发布的不可变制品或镜像摘要；混合发布记录选择范围，后续状态、回滚和溯源仍使用同一发布记录。组件顺序、单元配置、来源、共享制品绑定或 Compose 端点变化时拒绝子集发布，要求完整交接。
+- `auto_update` 为组件列表时，周期维护只为有站点候选差异且稳定的已列组件创建子集 `publish`。未列或被阻塞的组件不构建、不替换、不重启；Registry 信息性候选永不自动安装。保留 `project` 哨兵时仍按旧语义创建整 deployment 发布。
 - 将 `LOOM_DEVOPS_DATABASE_URL` 指向一次性测试库，临时目录清理后测试记录仍留在库中。用 `python -B -m unittest discover -s tests` 验证计划、审批、恢复、依赖、包和交接边界。用 `python -B tests/oi_e2e.py` 验证单实例的五组动作授权，`LOOM_OI_BIN` 指向 OIS/OIC 二进制目录。Linux 的 `tests/rolling_linux.py` 在独立的 Compose 项目模拟第二副本故障。包联测仅在无外网、非特权、一次性 Linux 容器运行。不要对在线站点执行故障注入。
 
 ### 验收 One 开发的两个应用版本

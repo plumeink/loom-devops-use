@@ -4,12 +4,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 import re
 
+from providers import oic
 from sdk.contract import Refusal, label
 from sdk.manifest import inside, manifest, read_document, sha, snapshot
 
 
 ARTIFACT = re.compile(r"[0-9a-f]{64}")
 IMAGE = re.compile(r"sha256:[0-9a-f]{64}")
+ENV_NAME = re.compile(r"[A-Z][A-Z0-9_]{0,125}")
+REGISTRY_LIMIT = 20
 UNRESOLVED = {
     "compose": "candidate_image_unresolved",
     "oiapp": "candidate_package_unresolved",
@@ -39,6 +42,155 @@ def _condition(code, **details):
     if details:
         row["details"] = details
     return row
+
+
+def _version_key(version):
+    parts = []
+    for part in re.split(r"(\d+)", version):
+        if part.isdigit():
+            parts.append((0, int(part), ""))
+        elif part:
+            parts.append((1, 0, part))
+    return parts
+
+
+def _registry_result(origin, candidates, conditions, *, total=None, truncated=False):
+    return dict(
+        source=origin.get("name") if isinstance(origin, dict) else None,
+        candidates=candidates,
+        total=len(candidates) if total is None else total,
+        truncated=truncated,
+        conditions=[dict(code=code) for code in conditions],
+    )
+
+
+def _registry_origin(conf, digest):
+    origins = conf.get("registry_releases") if isinstance(conf, dict) else None
+    if not isinstance(origins, dict) or not origins:
+        return None, None
+    origin = origins.get(digest)
+    if not isinstance(origin, dict):
+        return None, "registry_origin_missing"
+    for key in ("name", "package", "publisher", "endpoint", "instance_ref", "instance_id"):
+        if not isinstance(origin.get(key), str) or not origin[key]:
+            return origin, "registry_origin_invalid"
+    return origin, None
+
+
+def _registry_read(conf, origin):
+    read = conf.get("registry_read") if isinstance(conf, dict) else None
+    if not isinstance(read, dict):
+        return None, "registry_read_not_configured"
+    if read.get("url") != origin.get("endpoint"):
+        return None, "registry_source_mismatch"
+    token = read.get("token_env")
+    if (not isinstance(token, str) or not ENV_NAME.fullmatch(token)
+            or token == "LOOM_DEVOPS_DATABASE_URL"):
+        return None, "registry_read_not_configured"
+    try:
+        label(read.get("channel"))
+    except Refusal:
+        return None, "registry_read_not_configured"
+    if read.get("ois_id") and read["ois_id"] != origin.get("instance_id"):
+        return None, "registry_source_mismatch"
+    return dict(read, ois_id=origin["instance_id"]), None
+
+
+def _registry_query(conf, origin, current):
+    read, condition = _registry_read(conf, origin)
+    if condition:
+        return _registry_result(origin, [], [condition])
+    try:
+        host = oic.invoke(conf, "get_host")
+        platform = host.get("platform") if isinstance(host, dict) else None
+        arch = host.get("arch") if isinstance(host, dict) else None
+        if not isinstance(platform, str) or not isinstance(arch, str):
+            return _registry_result(origin, [], ["registry_target_unavailable"])
+        result = oic.instance_call(
+            dict(read, ois_id=origin["instance_id"]),
+            origin["instance_ref"],
+            "registry",
+            "list_versions",
+            dict(
+                name=origin["package"],
+                publisher=origin["publisher"],
+                platform=platform,
+                arch=arch,
+                kind="app",
+                limit=100,
+            ),
+        )
+    except Refusal as error:
+        if error.code == "management_rejected":
+            return _registry_result(origin, [], ["registry_rejected"])
+        if error.code == "management_not_connected":
+            return _registry_result(origin, [], ["registry_not_connected"])
+        if error.code == "invalid_management_origin":
+            return _registry_result(origin, [], ["registry_read_not_configured"])
+        return _registry_result(origin, [], ["registry_unavailable"])
+    except (OSError, ValueError, TypeError, KeyError):
+        return _registry_result(origin, [], ["registry_unavailable"])
+    items = result.get("items") if isinstance(result, dict) else None
+    if not isinstance(items, list):
+        return _registry_result(origin, [], ["registry_invalid_response"])
+    approved = conf.get("releases") if isinstance(conf.get("releases"), dict) else {}
+    matching = []
+    seen = set()
+    deprecated = False
+    invalid_metadata = False
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        if (item.get("source") != origin["name"]
+                or item.get("name") != origin["package"]
+                or item.get("publisher") != origin["publisher"]
+                or item.get("kind") != "app"
+                or item.get("platform") != platform
+                or item.get("arch") != arch):
+            continue
+        if item.get("deprecated") is True:
+            deprecated = True
+            continue
+        sha = item.get("sha256")
+        version = item.get("version")
+        size = item.get("size_bytes")
+        excluded = isinstance(sha, str) and (
+            sha in approved or sha == current or sha in seen
+        )
+        if (not isinstance(sha, str) or not ARTIFACT.fullmatch(sha)
+                or not isinstance(version, str) or not 0 < len(version) <= 128
+                or version != version.strip() or "\n" in version
+                or type(size) is not int or size <= 0
+                or excluded):
+            if not excluded:
+                invalid_metadata = True
+            continue
+        seen.add(sha)
+        matching.append(dict(
+            version=version,
+            digest=sha,
+            publisher=origin["publisher"],
+            platform=platform,
+            arch=arch,
+        ))
+    matching.sort(key=lambda row: _version_key(row["version"]), reverse=True)
+    truncated = bool(result.get("next_cursor")) or len(matching) > REGISTRY_LIMIT
+    conditions = []
+    if invalid_metadata:
+        conditions.append("registry_invalid_metadata")
+    if deprecated:
+        conditions.append("registry_candidate_deprecated")
+    if not matching and not deprecated and not invalid_metadata:
+        conditions.append("registry_no_candidates")
+    if truncated:
+        conditions.append("registry_candidates_truncated")
+    return _registry_result(
+        origin,
+        matching[:REGISTRY_LIMIT],
+        conditions,
+        total=len(matching),
+        truncated=truncated,
+    )
 
 
 def _read(root, name):
@@ -222,7 +374,8 @@ def component_updates(db, site, deployment, candidate_revision):
             conditions.append(_condition("candidate_not_approved_for_unit"))
         if candidate_revision in quarantined:
             conditions.append(_condition("candidate_quarantined"))
-        if isinstance(auto_update, list) and name not in auto_update:
+        if (isinstance(auto_update, list) and "project" not in auto_update
+                and name not in auto_update):
             conditions.append(_condition("component_not_in_auto_update"))
         if window and not window["open"]:
             conditions.append(_condition("outside_maintenance_window"))
@@ -231,17 +384,21 @@ def component_updates(db, site, deployment, candidate_revision):
         if slot.get("adopt_only"):
             conditions.append(_condition("slot_adopt_only"))
         blocking = {row["code"] for row in conditions} - {"candidate_matches_current"}
-        rows.append(
-            dict(
-                component=name,
-                kind=kind,
-                current=item.get("version"),
-                digest=digest,
-                source=info.get("source"),
-                candidate=candidate,
-                change=candidate is not None and candidate != digest,
-                stable=not blocking,
-                conditions=conditions,
-            )
+        row = dict(
+            component=name,
+            kind=kind,
+            current=item.get("version"),
+            digest=digest,
+            source=info.get("source"),
+            candidate=candidate,
+            change=candidate is not None and candidate != digest,
+            stable=not blocking,
+            conditions=conditions,
         )
+        origin, origin_error = _registry_origin(conf, digest)
+        if origin_error:
+            row["registry"] = _registry_result(origin, [], [origin_error])
+        elif origin:
+            row["registry"] = _registry_query(conf, origin, digest)
+        rows.append(row)
     return rows

@@ -4,6 +4,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from manager.api import call
 from manager.updates import CandidateError, candidate_units, revision_digest
@@ -155,6 +156,43 @@ class ComponentUpdates(unittest.TestCase):
 
     def refresh_candidate(self):
         self.site["sources"][SOURCE]["revisions"]["r2"]["digest"] = snapshot(self.candidate_root)
+
+    def configure_registry(self, *, read=True, approved=()):
+        conf = self.site["environments"]["team"]["slots"]["primary"]["units"]["server"]
+        origin = dict(
+            name="registry-demo",
+            package="app",
+            publisher="team",
+            endpoint="https://registry.example",
+            instance_ref="inst-registry",
+            instance_id="ois-1",
+        )
+        conf["registry_releases"] = {APP: origin}
+        if read:
+            conf["registry_read"] = dict(
+                url=origin["endpoint"],
+                token_env="REGISTRY_READ_TOKEN",
+                channel="studio",
+            )
+        for digest in approved:
+            conf["releases"][digest] = "/approved/" + digest + ".zip"
+        return conf, origin
+
+    @staticmethod
+    def registry_item(origin, sha, version="1.0.0", deprecated=False, **changes):
+        return dict(
+            source=origin["name"],
+            name=origin["package"],
+            publisher=origin["publisher"],
+            kind="app",
+            platform="linux",
+            arch="amd64",
+            sha256=sha,
+            size_bytes=123,
+            version=version,
+            deprecated=deprecated,
+            **changes,
+        )
 
     def ask(self, component=None, site=None, pending=None, monitor=None):
         db = FakeDB(
@@ -358,6 +396,182 @@ class ComponentUpdates(unittest.TestCase):
     def test_unknown_component_name_never_leaks_paths(self):
         rendered = json.dumps(self.ask())
         self.assertNotIn(str(self.root), rendered)
+
+    def test_registry_candidates_are_informational_and_excluded_from_approval(self):
+        _, origin = self.configure_registry(approved=("c" * 64, OTHER))
+        host = dict(platform="linux", arch="amd64")
+        result = dict(items=[
+            self.registry_item(origin, APP, "0.9.0"),
+            self.registry_item(origin, "c" * 64, "1.5.0"),
+            self.registry_item(origin, OTHER, "2.0.0"),
+            self.registry_item(origin, "e" * 64, "3.0.0"),
+        ])
+        with patch("manager.updates.oic.invoke", return_value=host) as get_host, \
+                patch("manager.updates.oic.instance_call", return_value=result) as query:
+            answer = self.ask()
+        row = answer["components"][0]
+        self.assertEqual(answer["candidate"], "r2")
+        self.assertTrue(answer["change"])
+        self.assertEqual(row["candidate"], OTHER)
+        self.assertTrue(row["change"])
+        self.assertTrue(row["stable"])
+        self.assertEqual(row["registry"]["candidates"], [dict(
+            version="3.0.0",
+            digest="e" * 64,
+            publisher="team",
+            platform="linux",
+            arch="amd64",
+        )])
+        self.assertEqual(row["registry"]["conditions"], [])
+        self.assertNotIn("registry_no_candidates", {
+            item["code"] for item in row["conditions"]
+        })
+        get_host.assert_called_once()
+        query.assert_called_once()
+        self.assertEqual(query.call_args.args[2:4], ("registry", "list_versions"))
+        self.assertEqual(query.call_args.args[4]["kind"], "app")
+        self.assertEqual(query.call_args.args[4]["limit"], 100)
+
+    def test_registry_excludes_current_digest_even_without_release_approval(self):
+        conf, origin = self.configure_registry()
+        conf["releases"].pop(APP)
+        result = dict(items=[
+            self.registry_item(origin, APP, "0.9.0"),
+            self.registry_item(origin, "e" * 64, "3.0.0"),
+        ])
+        with patch("manager.updates.oic.invoke", return_value=dict(
+            platform="linux", arch="amd64"
+        )), patch("manager.updates.oic.instance_call", return_value=result):
+            row = self.ask()["components"][0]
+        self.assertEqual(
+            [item["digest"] for item in row["registry"]["candidates"]],
+            ["e" * 64],
+        )
+
+    def test_registry_truncates_and_reports_the_visible_matching_total(self):
+        _, origin = self.configure_registry()
+        items = [
+            self.registry_item(origin, format(index + 16, "064x"), f"2.{index}.0")
+            for index in range(25)
+        ]
+        with patch("manager.updates.oic.invoke", return_value=dict(
+            platform="linux", arch="amd64"
+        )), patch("manager.updates.oic.instance_call", return_value=dict(
+            items=items, next_cursor="next"
+        )):
+            registry = self.ask()["components"][0]["registry"]
+        self.assertEqual(len(registry["candidates"]), 20)
+        self.assertEqual(registry["total"], 25)
+        self.assertTrue(registry["truncated"])
+        self.assertEqual(
+            registry["conditions"],
+            [dict(code="registry_candidates_truncated")],
+        )
+
+    def test_registry_read_failure_conditions_are_explicit_and_read_only(self):
+        _, origin = self.configure_registry()
+        cases = (
+            ("management_rejected", "registry_rejected"),
+            ("management_not_connected", "registry_not_connected"),
+            ("outcome_unknown", "registry_unavailable"),
+        )
+        for code, expected in cases:
+            with self.subTest(code=code), patch(
+                "manager.updates.oic.invoke",
+                return_value=dict(platform="linux", arch="amd64"),
+            ), patch(
+                "manager.updates.oic.instance_call", side_effect=Refusal(code)
+            ) as query:
+                row = self.ask()["components"][0]
+            self.assertEqual(row["registry"]["conditions"], [dict(code=expected)])
+            self.assertEqual(row["candidate"], OTHER)
+            self.assertTrue(row["change"])
+            self.assertFalse(row["stable"])
+            query.assert_called_once()
+
+    def test_registry_missing_read_config_does_not_call_oic(self):
+        self.configure_registry(read=False)
+        with patch("manager.updates.oic.invoke") as get_host, patch(
+            "manager.updates.oic.instance_call"
+        ) as query:
+            row = self.ask()["components"][0]
+        self.assertEqual(
+            row["registry"]["conditions"],
+            [dict(code="registry_read_not_configured")],
+        )
+        get_host.assert_not_called()
+        query.assert_not_called()
+
+    def test_registry_source_mismatch_and_invalid_origin_fail_before_query(self):
+        conf, origin = self.configure_registry()
+        conf["registry_read"]["url"] = "https://other.example"
+        with patch("manager.updates.oic.invoke") as get_host:
+            row = self.ask()["components"][0]
+        self.assertEqual(
+            row["registry"]["conditions"], [dict(code="registry_source_mismatch")]
+        )
+        get_host.assert_not_called()
+        conf["registry_read"]["url"] = origin["endpoint"]
+        conf["registry_releases"][APP].pop("publisher")
+        with patch("manager.updates.oic.invoke") as get_host:
+            row = self.ask()["components"][0]
+        self.assertEqual(
+            row["registry"]["conditions"], [dict(code="registry_origin_invalid")]
+        )
+        get_host.assert_not_called()
+
+    def test_registry_invalid_response_and_target_are_explicit(self):
+        _, origin = self.configure_registry()
+        for host, result, expected in (
+            (dict(platform="linux", arch="amd64"), {"items": {}}, "registry_invalid_response"),
+            (dict(platform="linux", arch="amd64"), [], "registry_invalid_response"),
+            ({"platform": "linux"}, {"items": []}, "registry_target_unavailable"),
+        ):
+            with self.subTest(expected=expected, result=result), patch(
+                "manager.updates.oic.invoke", return_value=host
+            ), patch("manager.updates.oic.instance_call", return_value=result):
+                row = self.ask()["components"][0]
+            self.assertEqual(
+                row["registry"]["conditions"], [dict(code=expected)]
+            )
+
+    def test_registry_deprecated_and_incomplete_versions_are_not_candidates(self):
+        _, origin = self.configure_registry()
+        for item, expected in (
+            (self.registry_item(origin, "f" * 64, deprecated=True),
+             "registry_candidate_deprecated"),
+            ({key: value for key, value in self.registry_item(
+                origin, "f" * 64
+            ).items() if key != "sha256"}, "registry_invalid_metadata"),
+        ):
+            with self.subTest(expected=expected), patch(
+                "manager.updates.oic.invoke",
+                return_value=dict(platform="linux", arch="amd64"),
+            ), patch("manager.updates.oic.instance_call", return_value=dict(items=[item])):
+                row = self.ask()["components"][0]
+            self.assertEqual(row["registry"]["candidates"], [])
+            self.assertEqual(
+                row["registry"]["conditions"], [dict(code=expected)]
+            )
+
+    def test_registry_reports_deprecated_metadata_alongside_valid_candidates(self):
+        _, origin = self.configure_registry()
+        result = dict(items=[
+            self.registry_item(origin, "f" * 64, deprecated=True),
+            self.registry_item(origin, "e" * 64, "3.0.0"),
+        ])
+        with patch("manager.updates.oic.invoke", return_value=dict(
+            platform="linux", arch="amd64"
+        )), patch("manager.updates.oic.instance_call", return_value=result):
+            row = self.ask()["components"][0]
+        self.assertEqual(
+            [item["digest"] for item in row["registry"]["candidates"]],
+            ["e" * 64],
+        )
+        self.assertEqual(
+            row["registry"]["conditions"],
+            [dict(code="registry_candidate_deprecated")],
+        )
 
 
 if __name__ == "__main__":
